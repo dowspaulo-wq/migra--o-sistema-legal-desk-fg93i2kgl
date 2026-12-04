@@ -72,12 +72,13 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import * as z from 'zod'
 import { supabase } from '@/lib/supabase/client'
+import { canEditSettings, isAdminOrMaster } from '@/lib/permissions'
 
 const userSchema = z.object({
   name: z.string().min(2, 'Nome é obrigatório'),
   email: z.string().email('E-mail inválido'),
   password: z.string().min(6, 'A senha deve ter no mínimo 6 caracteres'),
-  role: z.enum(['Admin', 'User']),
+  role: z.enum(['Admin', 'User', 'Master']),
   canViewFinance: z.boolean(),
   color: z.string(),
 })
@@ -286,7 +287,10 @@ export default function Settings() {
     },
   })
 
-  const isAdmin = state.currentUser.role === 'Admin'
+  // A partir da rodada Master: TODAS as opções de edição de Configurações
+  // ficam restritas ao nível Master (Douglas). Admin/Colaborador só visualizam.
+  const isAdmin = canEditSettings(state.currentUser.role)
+  const canManageUsers = isAdminOrMaster(state.currentUser.role)
   const s = state.settings
 
   const [asaasApiKeyInput, setAsaasApiKeyInput] = useState(s.asaasApiKey || '')
@@ -1561,6 +1565,7 @@ export default function Settings() {
                                     <SelectContent>
                                       <SelectItem value="User">Colaborador</SelectItem>
                                       <SelectItem value="Admin">Admin</SelectItem>
+                                      {isAdmin && <SelectItem value="Master">Master</SelectItem>}
                                     </SelectContent>
                                   </Select>
                                   <FormMessage />
@@ -1690,11 +1695,12 @@ export default function Settings() {
                                 value={u.role}
                                 onChange={(e) =>
                                   handleUpdateUser(u.id, {
-                                    role: e.target.value as 'Admin' | 'User',
+                                    role: e.target.value as 'Admin' | 'User' | 'Master',
                                   })
                                 }
                                 disabled={isSelf}
                               >
+                                {u.role === 'Master' && <option value="Master">Master</option>}
                                 <option value="Admin">Admin</option>
                                 <option value="User">Colaborador</option>
                               </select>

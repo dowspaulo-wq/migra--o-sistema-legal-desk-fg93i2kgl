@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import supabase from '@/lib/supabase/client'
+import { supabase } from '@/lib/supabase/client'
 import { useToast } from '@/hooks/use-toast'
 
 /**
@@ -33,7 +33,7 @@ export function useTaskDescriptionEntries(taskId?: string | null) {
 
   const load = useCallback(async () => {
     if (!taskId) {
-      ssetEntries([])
+      setEntries([])
       return
     }
     setIsLoading(true)
@@ -53,7 +53,7 @@ export function useTaskDescriptionEntries(taskId?: string | null) {
         description: 'Não foi possível carregar os lançamentos da descrição.',
         variant: 'destructive',
       })
-      etEntries([])
+      setEntries([])
     } finally {
       setIsLoading(false)
     }
