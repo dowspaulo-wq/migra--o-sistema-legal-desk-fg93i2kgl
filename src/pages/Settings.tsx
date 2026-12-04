@@ -728,22 +728,26 @@ export default function Settings() {
       if (error) throw new Error(error.message || 'Erro ao criar usuário')
       if (data?.error) throw new Error(data.error)
 
+      const profile = data?.profile
+      if (!profile?.id) {
+        throw new Error(
+          'O usuário foi criado na autenticação, mas o perfil não foi registrado. Atualize a página; se não aparecer, verifique o gatilho handle_new_user no banco.',
+        )
+      }
+
       toast({ title: 'Sucesso', description: 'Usuário criado com sucesso' })
       setIsCreateOpen(false)
       form.reset()
 
-      const userId = data?.data?.user?.id
-      if (userId) {
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', userId)
-          .single()
-        if (profile) addUser(profile)
-      }
+      addUser(profile)
       addLog('Criar', 'Usuário', `Usuário ${values.email} criado.`)
     } catch (err: any) {
-      toast({ title: 'Erro', description: err.message, variant: 'destructive' })
+      const raw = err?.message || ''
+      const description =
+        raw.includes('non-2xx') || raw.includes('Edge Function')
+          ? 'O servidor recusou o cadastro do usuário. Tente novamente; se persistir, pode ser e-mail já cadastrado ou configuração do servidor de autenticação (verifique os logs da função create-user).'
+          : raw || 'Erro ao criar usuário'
+      toast({ title: 'Erro', description, variant: 'destructive' })
     } finally {
       setIsSubmitting(false)
     }
