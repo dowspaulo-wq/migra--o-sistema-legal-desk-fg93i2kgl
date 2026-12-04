@@ -24,6 +24,12 @@ export default function Login() {
         description: 'Usuário inativo. Contate o administrador.',
         variant: 'destructive',
       })
+    } else if (searchParams.get('expired') === '1') {
+      toast({
+        title: 'Sessão expirada',
+        description: 'Sua sessão expirou por segurança. Faça login novamente para continuar.',
+        variant: 'destructive',
+      })
     } else if (searchParams.get('mismatch') === '1') {
       toast({
         title: 'Sessão reiniciada por segurança',

@@ -724,22 +724,60 @@ export default function Settings() {
   const onSubmitUser = async (values: z.infer<typeof userSchema>) => {
     setIsSubmitting(true)
     try {
+      // Garante um access_token válido antes de chamar a função: se o token
+      // estiver expirado, renovamos silenciosamente; se a renovação falhar,
+      // avisamos com mensagem clara em vez de um erro genérico do servidor.
+      const { data: sessionData } = await supabase.auth.getSession()
+      const session = sessionData?.session
+      if (!session) {
+        toast({
+          title: 'Sessão expirada',
+          description: 'Sua sessão expirou. Faça login novamente para cadastrar usuários.',
+          variant: 'destructive',
+        })
+        window.location.href = '/login?expired=1'
+        return
+      }
+      if (session.expires_at && session.expires_at * 1000 < Date.now() + 30_000) {
+        const { error: refreshError } = await supabase.auth.refreshSession()
+        if (refreshError) {
+          toast({
+            title: 'Sessão expirada',
+            description: 'Não foi possível renovar sua sessão. Faça login novamente.',
+            variant: 'destructive',
+          })
+          window.location.href = '/login?expired=1'
+          return
+        }
+      }
+
       const { data, error } = await supabase.functions.invoke('create-user', { body: values })
       if (error) {
         // functions.invoke lança FunctionsHttpError quando a função responde
-        // com status não-2xx; a mensagem real (e-mail duplicado, senha curta,
-        // configuração do servidor) está no corpo JSON da resposta.
+        // com status não-2xx; a mensagem real (sessão expirada, e-mail
+        // duplicado, senha curta, sem permissão) está no corpo JSON da resposta.
         let serverMessage = ''
+        let serverCode = ''
         if (error instanceof Error && error.name === 'FunctionsHttpError') {
           const context = (error as any).context as Response | undefined
           if (context) {
             try {
               const body = await context.json()
               if (typeof body?.error === 'string') serverMessage = body.error
+              if (typeof body?.code === 'string') serverCode = body.code
             } catch {
               serverMessage = ''
             }
           }
+        }
+        if (serverCode === 'SESSION_EXPIRED') {
+          toast({
+            title: 'Sessão expirada',
+            description: 'Sua sessão expirou. Faça login novamente e repita o cadastro.',
+            variant: 'destructive',
+          })
+          window.location.href = '/login?expired=1'
+          return
         }
         throw new Error(serverMessage || 'Erro ao criar usuário. Tente novamente.')
       }
@@ -747,6 +785,21 @@ export default function Settings() {
 
       const profile = data?.profile
       if (!profile?.id) {
+        // Usuário criado no auth, mas sem profile visível ainda: pode ser
+        // atraso do trigger. Recarrega a lista do banco antes de falhar.
+        const { data: fetched } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('email', values.email.toLowerCase())
+          .maybeSingle()
+        if (fetched?.id) {
+          toast({ title: 'Sucesso', description: 'Usuário criado com sucesso' })
+          setIsCreateOpen(false)
+          form.reset()
+          addUser(fetched)
+          addLog('Criar', 'Usuário', `Usuário ${values.email} criado.`)
+          return
+        }
         throw new Error(
           'O usuário foi criado na autenticação, mas o perfil não foi registrado. Atualize a página; se não aparecer, verifique o gatilho handle_new_user no banco.',
         )
@@ -762,7 +815,7 @@ export default function Settings() {
       const raw = err?.message || ''
       const description =
         raw.includes('non-2xx') || raw.includes('Failed to send') || raw.includes('Edge Function')
-          ? 'Não foi possível concluir o cadastro. Verifique sua conexão e tente novamente; se persistir, verifique a configuração da função create-user no servidor.'
+          ? 'Não foi possível concluir o cadastro. Verifique sua conexão e tente novamente; se persistir, faça login novamente antes de tentar de novo.'
           : raw || 'Erro ao criar usuário'
       toast({ title: 'Erro', description, variant: 'destructive' })
     } finally {
