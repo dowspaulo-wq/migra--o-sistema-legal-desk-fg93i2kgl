@@ -725,7 +725,24 @@ export default function Settings() {
     setIsSubmitting(true)
     try {
       const { data, error } = await supabase.functions.invoke('create-user', { body: values })
-      if (error) throw new Error(error.message || 'Erro ao criar usuário')
+      if (error) {
+        // functions.invoke lança FunctionsHttpError quando a função responde
+        // com status não-2xx; a mensagem real (e-mail duplicado, senha curta,
+        // configuração do servidor) está no corpo JSON da resposta.
+        let serverMessage = ''
+        if (error instanceof Error && error.name === 'FunctionsHttpError') {
+          const context = (error as any).context as Response | undefined
+          if (context) {
+            try {
+              const body = await context.json()
+              if (typeof body?.error === 'string') serverMessage = body.error
+            } catch {
+              serverMessage = ''
+            }
+          }
+        }
+        throw new Error(serverMessage || 'Erro ao criar usuário. Tente novamente.')
+      }
       if (data?.error) throw new Error(data.error)
 
       const profile = data?.profile
@@ -744,8 +761,8 @@ export default function Settings() {
     } catch (err: any) {
       const raw = err?.message || ''
       const description =
-        raw.includes('non-2xx') || raw.includes('Edge Function')
-          ? 'O servidor recusou o cadastro do usuário. Tente novamente; se persistir, pode ser e-mail já cadastrado ou configuração do servidor de autenticação (verifique os logs da função create-user).'
+        raw.includes('non-2xx') || raw.includes('Failed to send') || raw.includes('Edge Function')
+          ? 'Não foi possível concluir o cadastro. Verifique sua conexão e tente novamente; se persistir, verifique a configuração da função create-user no servidor.'
           : raw || 'Erro ao criar usuário'
       toast({ title: 'Erro', description, variant: 'destructive' })
     } finally {
@@ -1433,8 +1450,9 @@ export default function Settings() {
                               <FormItem>
                                 <FormLabel>Senha</FormLabel>
                                 <FormControl>
-                                  <Input type="password" {...field} />
+                                  <Input type="password" autoComplete="new-password" {...field} />
                                 </FormControl>
+                                <FormDescription>Mínimo de 6 caracteres.</FormDescription>
                                 <FormMessage />
                               </FormItem>
                             )}

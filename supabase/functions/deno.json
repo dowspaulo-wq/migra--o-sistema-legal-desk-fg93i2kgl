@@ -1,8 +1,5 @@
 {
   "_versions": {
-    "database-backup": 195,
-    "convert-document": 1,
-    "create-user": 20,
     "backup-export": 14,
     "asaas-webhook": 12,
     "electronic-signature": 176,
@@ -10,6 +7,9 @@
     "datajud-sync": 4,
     "google-calendar": 33,
     "zapsign-integration": 176,
-    "asaas-integration": 25
+    "asaas-integration": 25,
+    "database-backup": 195,
+    "convert-document": 1,
+    "create-user": 21
   }
 }
