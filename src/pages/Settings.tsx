@@ -735,6 +735,7 @@ export default function Settings() {
           description: 'Sua sessão expirou. Faça login novamente para cadastrar usuários.',
           variant: 'destructive',
         })
+        setIsCreateOpen(false)
         window.location.href = '/login?expired=1'
         return
       }
@@ -746,6 +747,7 @@ export default function Settings() {
             description: 'Não foi possível renovar sua sessão. Faça login novamente.',
             variant: 'destructive',
           })
+          setIsCreateOpen(false)
           window.location.href = '/login?expired=1'
           return
         }
@@ -756,18 +758,20 @@ export default function Settings() {
         // functions.invoke lança FunctionsHttpError quando a função responde
         // com status não-2xx; a mensagem real (sessão expirada, e-mail
         // duplicado, senha curta, sem permissão) está no corpo JSON da resposta.
+        // Erros de rede (FunctionsFetchError) e respostas não-JSON (gateway
+        // 502/504) também devem gerar mensagem específica, nunca genérica.
         let serverMessage = ''
         let serverCode = ''
-        if (error instanceof Error && error.name === 'FunctionsHttpError') {
-          const context = (error as any).context as Response | undefined
-          if (context) {
-            try {
-              const body = await context.json()
-              if (typeof body?.error === 'string') serverMessage = body.error
-              if (typeof body?.code === 'string') serverCode = body.code
-            } catch {
-              serverMessage = ''
-            }
+        let httpStatus = 0
+        const context = (error as any)?.context as Response | undefined
+        if (context) {
+          httpStatus = context.status
+          try {
+            const body = await context.json()
+            if (typeof body?.error === 'string') serverMessage = body.error
+            if (typeof body?.code === 'string') serverCode = body.code
+          } catch {
+            serverMessage = ''
           }
         }
         if (serverCode === 'SESSION_EXPIRED') {
@@ -776,10 +780,38 @@ export default function Settings() {
             description: 'Sua sessão expirou. Faça login novamente e repita o cadastro.',
             variant: 'destructive',
           })
+          setIsCreateOpen(false)
           window.location.href = '/login?expired=1'
           return
         }
-        throw new Error(serverMessage || 'Erro ao criar usuário. Tente novamente.')
+        const errName = String((error as any)?.name || '')
+        const errMsg = String((error as any)?.message || '')
+        if (!serverMessage) {
+          if (
+            errName === 'FunctionsFetchError' ||
+            errMsg.includes('Failed to fetch') ||
+            errMsg.includes('fetch failed') ||
+            errMsg.includes('NetworkError')
+          ) {
+            serverMessage =
+              'Não foi possível conectar ao servidor de cadastro. Verifique sua conexão com a internet e tente novamente.'
+          } else if (
+            httpStatus === 502 ||
+            httpStatus === 503 ||
+            httpStatus === 504 ||
+            errMsg.includes('502') ||
+            errMsg.includes('503') ||
+            errMsg.includes('504')
+          ) {
+            serverMessage =
+              'O servidor de criação de usuários está temporariamente indisponível (falha de gateway). Aguarde alguns minutos e tente novamente; se persistir, contate o administrador.'
+          } else if (httpStatus) {
+            serverMessage = `O servidor recusou o cadastro (código HTTP ${httpStatus}) sem detalhes. Tente novamente; se persistir, contate o administrador.`
+          } else {
+            serverMessage = `Falha ao chamar o servidor de criação de usuários: ${errMsg || errName || 'motivo desconhecido'}. Verifique sua conexão e tente novamente.`
+          }
+        }
+        throw new Error(serverMessage)
       }
       if (data?.error) throw new Error(data.error)
 
@@ -812,11 +844,14 @@ export default function Settings() {
       addUser(profile)
       addLog('Criar', 'Usuário', `Usuário ${values.email} criado.`)
     } catch (err: any) {
-      const raw = err?.message || ''
+      const raw = String(err?.message || '')
+      // Nenhum caminho de falha pode exibir um texto genérico sem explicação:
+      // erros técnicos (non-2xx, fetch, gateway) viram uma orientação clara.
       const description =
         raw.includes('non-2xx') || raw.includes('Failed to send') || raw.includes('Edge Function')
           ? 'Não foi possível concluir o cadastro. Verifique sua conexão e tente novamente; se persistir, faça login novamente antes de tentar de novo.'
-          : raw || 'Erro ao criar usuário'
+          : raw ||
+            'Não foi possível concluir o cadastro por um motivo desconhecido. Verifique sua conexão, faça login novamente e tente mais uma vez; se persistir, contate o administrador.'
       toast({ title: 'Erro', description, variant: 'destructive' })
     } finally {
       setIsSubmitting(false)
