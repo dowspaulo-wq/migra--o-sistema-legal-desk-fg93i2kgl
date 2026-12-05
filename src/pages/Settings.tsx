@@ -289,8 +289,8 @@ export default function Settings() {
 
   // A partir da rodada Master: TODAS as opções de edição de Configurações
   // ficam restritas ao nível Master (Douglas). Admin/Colaborador só visualizam.
-  const isAdmin = canEditSettings(state.currentUser.role)
-  const canManageUsers = isAdminOrMaster(state.currentUser.role)
+  const isAdmin = canEditSettings(state.currentUser)
+  const canManageUsers = isAdminOrMaster(state.currentUser)
   const s = state.settings
 
   const [asaasApiKeyInput, setAsaasApiKeyInput] = useState(s.asaasApiKey || '')
