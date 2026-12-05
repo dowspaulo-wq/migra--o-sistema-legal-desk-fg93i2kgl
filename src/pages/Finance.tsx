@@ -270,6 +270,10 @@ export default function Finance() {
         // vinculadas a fornecedor OU marcadas como despesa do escritório (origem === 'OFFICE')
         return Boolean(t.supplierId) || t.origem === 'OFFICE'
       })
+    } else if (activeTab === 'fornecedores') {
+      // NOVO: aba "Despesas" — todas as despesas (cliente + escritório/fornecedores)
+    } else if (activeTab === 'despesas') {
+      list = list.filter((t) => t.type === 'expense')
     } else if (activeTab === 'parcelamentos') {
       list = list.filter((t) => Boolean(t.plan_id))
     }
@@ -294,7 +298,11 @@ export default function Finance() {
 
       let matchClient = true
       let matchCase = true
-      if (activeTab === 'honorarios' || activeTab === 'despesas-cliente') {
+      if (
+        activeTab === 'honorarios' ||
+        activeTab === 'despesas-cliente' ||
+        activeTab === 'despesas'
+      ) {
         if (filterClient !== 'Todos') {
           // Verifica clientId direto ou clientId do processo vinculado (via processId ou transactionCases)
           let matchesThisClient = t.clientId === filterClient
@@ -448,6 +456,8 @@ export default function Finance() {
       source = baseTransactions.filter(
         (t) => t.type === 'expense' && !t.supplierId && t.origem !== 'OFFICE',
       )
+    } else if (activeTab === 'despesas') {
+      source = baseTransactions.filter((t) => t.type === 'expense')
     } else if (activeTab === 'fornecedores') {
       source = baseTransactions.filter(
         (t) => t.type === 'expense' && (Boolean(t.supplierId) || t.origem === 'OFFICE'),
@@ -1108,12 +1118,13 @@ export default function Finance() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="grid w-full max-w-5xl grid-cols-6">
+        <TabsList className="grid w-full max-w-6xl grid-cols-7">
           <TabsTrigger value="geral">Visão Geral</TabsTrigger>
           <TabsTrigger value="honorarios">Honorários</TabsTrigger>
           <TabsTrigger value="parcelamentos">
             Parcelamentos ({state.paymentPlans?.length || 0})
           </TabsTrigger>
+          <TabsTrigger value="despesas">Despesas</TabsTrigger>
           <TabsTrigger value="despesas-cliente">Despesas do Cliente</TabsTrigger>
           <TabsTrigger value="fornecedores">Fornecedores</TabsTrigger>
           <TabsTrigger value="conciliacao" className="relative">
