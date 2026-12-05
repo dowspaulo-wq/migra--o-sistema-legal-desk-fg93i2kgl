@@ -18,10 +18,10 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Check } from 'lucide-react'
-import { ProtectedRichText } from '@/components/ProtectedRichText'
-import { stripHtml } from '@/lib/utils'
 import useLegalStore from '@/stores/useLegalStore'
 import { isTaskDone, canonicalTaskStatus } from '@/lib/taskStatus'
+import { TaskDescriptionEntriesList } from '@/components/TaskDescriptionEntriesList'
+import { canEditPrazoLimite } from '@/lib/permissions'
 
 const TASK_DRAFT_KEY = 'task_draft'
 
@@ -67,9 +67,8 @@ export function TaskDialog({
   const currentUserRole = (effectiveUser?.role || state?.currentUser?.role || '')
     .trim()
     .toLowerCase()
-  const isAdmin = ['admin', 'adm'].includes(currentUserRole)
-  const initialDescription = data && !data.isNew ? data.description || '' : ''
-  const hasExistingDescription = Boolean(stripHtml(initialDescription).trim())
+  const isAdmin = ['admin', 'adm'].includes(currentUserRole) || canEditPrazoLimite(effectiveUser)
+  const canEditPrazo = canEditPrazoLimite(effectiveUser)
 
   const [formData, setFormData] = useState<any>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -87,6 +86,7 @@ export function TaskDialog({
             title: draft.title || '',
             description: draft.description || '',
             dueDate: draft.dueDate || '',
+            prazoLimite: draft.prazoLimite || '',
             status: 'Pendente',
             priority: draft.priority || 'Baixa',
             responsibleId: draft.responsibleId || '',
@@ -105,6 +105,7 @@ export function TaskDialog({
         title: data.title || '',
         description: data.description || '',
         dueDate: data.dueDate || '',
+        prazoLimite: data.prazoLimite || '',
         status: canonicalTaskStatus(data.status || 'Pendente'),
         priority: data.priority || 'Baixa',
         responsibleId: data.responsibleId || '',
@@ -123,6 +124,7 @@ export function TaskDialog({
         title: formData.title,
         description: formData.description,
         dueDate: formData.dueDate,
+        prazoLimite: formData.prazoLimite,
         priority: formData.priority,
         responsibleId: formData.responsibleId,
         relatedProcessId: formData.relatedProcessId,
@@ -202,6 +204,11 @@ export function TaskDialog({
     payload.clientId = normalizeUuid(payload.clientId)
     payload.relatedProcessId = normalizeUuid(payload.relatedProcessId)
     payload.responsibleId = normalizeUuid(payload.responsibleId)
+
+    // Prazo limite: editável somente por Admin/Master — Colaborador não altera o valor existente
+    if (!canEditPrazo) {
+      payload.prazoLimite = data?.prazoLimite || null
+    }
     if ('created_by' in payload) {
       payload.created_by = normalizeUuid(payload.created_by)
     }
@@ -318,6 +325,23 @@ export function TaskDialog({
               {errors.dueDate && (
                 <p className="text-xs text-red-500 font-medium">{errors.dueDate}</p>
               )}
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="task-prazo-limite" className="flex items-center gap-1 font-medium">
+                Prazo limite
+                {!canEditPrazo && (
+                  <span className="text-xs text-muted-foreground font-normal">
+                    (somente Admin/Master edita)
+                  </span>
+                )}
+              </Label>
+              <Input
+                id="task-prazo-limite"
+                type="date"
+                value={formData.prazoLimite || ''}
+                onChange={(e) => handleFieldChange('prazoLimite', e.target.value)}
+                disabled={!canEditPrazo}
+              />
             </div>
             <div className="space-y-2">
               <Label className="flex items-center gap-1 font-medium">
@@ -574,22 +598,17 @@ export function TaskDialog({
           </div>
 
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Label className="font-medium">Descrição</Label>
-              <span className="text-xs text-muted-foreground font-normal">
-                {!isAdmin && hasExistingDescription
-                  ? '(Apenas acréscimos permitidos)'
-                  : '(Opcional)'}
-              </span>
-            </div>
-            <ProtectedRichText
-              key={data?.id || 'new'}
-              initialValue={initialDescription}
-              isAdmin={isAdmin}
-              onChange={(v) => handleFieldChange('description', v)}
-              placeholderNew="Adicionar novo texto à descrição..."
-              className="min-h-[120px]"
-            />
+            <Label className="font-medium">Descrição</Label>
+            {formData.isNew ? (
+              <Textarea
+                value={formData.description || ''}
+                onChange={(e) => handleFieldChange('description', e.target.value)}
+                placeholder="Descrição da tarefa (opcional)..."
+                rows={4}
+              />
+            ) : (
+              <TaskDescriptionEntriesList taskId={data?.id} legacyDescription={data?.description} />
+            )}
           </div>
         </div>
 

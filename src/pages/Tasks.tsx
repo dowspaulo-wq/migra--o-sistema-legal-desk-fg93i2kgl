@@ -55,6 +55,8 @@ import { DatePicker } from '@/components/ui/date-picker'
 import { MultiSelect } from '@/components/ui/multi-select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { isTaskDone, canonicalTaskStatus } from '@/lib/taskStatus'
+import { canEditPrazoLimite } from '@/lib/permissions'
+import { AlarmClock } from 'lucide-react'
 
 const getTaskTypeStyle = (type: string) => {
   const t = (type || '').toLowerCase()
@@ -281,6 +283,7 @@ export default function Tasks() {
                   Status: t.status,
                   Prioridade: t.priority,
                   Vencimento: t.dueDate || '',
+                  'Prazo limite': (t as any).prazoLimite || '',
                   Cliente: client?.name || '',
                   Processo: c?.number || '',
                   Responsável: resp?.name || '',
@@ -601,6 +604,22 @@ export default function Tasks() {
                         <span className="text-muted-foreground ml-2 font-semibold">
                           Vence: {formatSafeLocalDate(t.dueDate)}
                         </span>
+                        {(t as any).prazoLimite && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] bg-white flex items-center gap-1"
+                              >
+                                <AlarmClock className="h-3 w-3" />
+                                Prazo limite: {formatSafeLocalDate((t as any).prazoLimite)}
+                              </Badge>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <p>Prazo limite definido por Admin/Master</p>
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
                         {t.created_at && (
                           <span className="text-muted-foreground text-[11px]">
                             • Criada em: {formatSafeDateTime(t.created_at)}

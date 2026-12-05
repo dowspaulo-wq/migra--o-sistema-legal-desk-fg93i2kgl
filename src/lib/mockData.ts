@@ -87,6 +87,7 @@ export interface Task {
   type: string
   clientId: string | null
   internalNotes: string
+  prazoLimite?: string | null
   created_at?: string
   created_by?: string | null
   completed_by?: string | null

@@ -270,9 +270,8 @@ export default function Finance() {
         // vinculadas a fornecedor OU marcadas como despesa do escritório (origem === 'OFFICE')
         return Boolean(t.supplierId) || t.origem === 'OFFICE'
       })
-    } else if (activeTab === 'fornecedores') {
-      // NOVO: aba "Despesas" — todas as despesas (cliente + escritório/fornecedores)
     } else if (activeTab === 'despesas') {
+      // Aba "Despesas" — todas as despesas (cliente + escritório/fornecedores)
       list = list.filter((t) => t.type === 'expense')
     } else if (activeTab === 'parcelamentos') {
       list = list.filter((t) => Boolean(t.plan_id))

@@ -869,6 +869,13 @@ export default function Settings() {
         <p className="text-muted-foreground">Personalização, Opções, Backup e Acessos.</p>
       </div>
 
+      {!isAdmin && (
+        <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <Shield className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Somente o nível Master pode editar as configurações.</span>
+        </div>
+      )}
+
       <Tabs defaultValue="profile" className="w-full">
         <TabsList className="mb-4">
           <TabsTrigger value="profile">
