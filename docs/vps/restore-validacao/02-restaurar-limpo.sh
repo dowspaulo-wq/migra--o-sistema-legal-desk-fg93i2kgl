@@ -2,9 +2,11 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 2
 # Script: docs/vps/restore-validacao/02-restaurar-limpo.sh
-# Versão: v1.0.1
+# Versão: v1.1.0
 # v1.0.1: correção crítica — o psql agora recebe o SQL DESCOMPRIMIDO pelo stdin
 # (gunzip | psql, sem -f sobre o .sql.gz) e os heredocs de psql usam docker exec -i.
+# v1.1.0: guarda de endpoint Docker local (DOCKER_HOST + contexto ativo) e o
+# restore usa uma CÓPIA de trabalho — o backup ORIGINAL nunca é escrito.
 #
 # FINALIDADE: criar um contêiner NOVO e LIMPO a partir da imagem
 # supabase/postgres:15.8.1.085, preparar papéis/extensões e restaurar o dump
@@ -13,8 +15,8 @@
 # desta validação é justamente a LISTA COMPLETA de erros, não parar no primeiro).
 #
 # Uso:
-#   ./02-restaurar-limpo.sh /mnt/c/Users/dowsp/DPSJUR-Backup-Teste/sbjur_backup_2026-11-11_030001.sql.gz \
-#       [NOME_DO_CONTAINER]   # default: dpsjur-restore-final
+#   ./02-restaurar-limpo.sh CAMINHO_DO_BACKUP.sql.gz [NOME_DO_CONTAINER]  # default: dpsjur-restore-final
+#   (caminho RELATIVO ou absoluto do WSL2 do usuário — SEM caminho fixo de perfil Windows)
 #
 #   Variáveis opcionais (export antes de chamar):
 #     SUPABASE_RESTORE_OWNERS="authenticator service_role ..."  donos adicionais do dump
@@ -43,7 +45,7 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="02-restaurar-limpo.sh"
-readonly SCRIPT_VERSION="v1.0.1"
+readonly SCRIPT_VERSION="v1.1.0"
 readonly IMAGE="supabase/postgres:15.8.1.085"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly HOST_PORT="${SUPABASE_RESTORE_PORT:-15433}"
@@ -97,14 +99,54 @@ require_cmd() {
 require_cmd docker
 require_cmd gzip
 
+# ------------------------------------------------------------------------------
+# Proteção 0 (NOVA): endpoint do Docker deve ser LOCAL (socket Unix). Barrar
+# DOCKER_HOST do ambiente e o contexto ativo do cli antes de criar contêiner.
+# Idêntica à guarda do 05 — o 02 também pode ser rodado isolado.
+# ------------------------------------------------------------------------------
+assert_docker_local() {
+    local EP="$1"
+    case "${EP}" in
+        ""|unix://*) return 0 ;;
+        tcp://*|ssh://*|http://*|https://*|npipe://*) return 1 ;;
+        *) return 1 ;;
+    esac
+}
+DOCKER_HOST_ENV="${DOCKER_HOST:-}"
+if [ -n "${DOCKER_HOST_ENV}" ]; then
+    assert_docker_local "${DOCKER_HOST_ENV}" || { printf 'ERRO: DOCKER_HOST do ambiente NÃO é um socket Unix local (%s).\nEste script só opera com Docker local no próprio WSL2 — abortando antes de criar qualquer contêiner.\n' "${DOCKER_HOST_ENV}" >&2; exit 70; }
+fi
+DOCKER_EP_CTX="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
+if [ -n "${DOCKER_EP_CTX}" ]; then
+    assert_docker_local "${DOCKER_EP_CTX}" || { printf 'ERRO: o contexto ATIVO do Docker cli NÃO é um socket Unix local (%s).\nConfira com: docker context ls — abortando antes de criar qualquer contêiner.\n' "${DOCKER_EP_CTX}" >&2; exit 70; }
+fi
+
+# ------------------------------------------------------------------------------
+# Proteção 0-b: nunca escrever no backup ORIGINAL — o restore usa uma CÓPIA.
+# ------------------------------------------------------------------------------
 BACKUP_ABS="$(cd "$(dirname "${BACKUP_FILE}")" && pwd)/$(basename "${BACKUP_FILE}")"
 STAMP="$(date +%Y-%m-%d_%H%M%S)"
 OUT_DIR="$(dirname "${BACKUP_ABS}")"
+WORK_COPY="${OUT_DIR}/.restore-copy-${STAMP}.sql.gz"
+COPY_SHA="$(sha256sum "${BACKUP_ABS}" | awk '{print $1}')"
+trap 'rm -f "${WORK_COPY}" 2>/dev/null || true' EXIT
+printf 'Copiando backup para cópia de trabalho (o ORIGINAL não é tocado)...\n'
+gzip -c -d "${BACKUP_ABS}" | gzip -c > "${WORK_COPY}" || { printf 'ERRO: falha ao criar cópia de trabalho — o ORIGINAL não foi alterado.\n' >&2; exit 71; }
+COPY_SHA2="$(sha256sum "${BACKUP_ABS}" | awk '{print $1}')"
+[ "${COPY_SHA}" = "${COPY_SHA2}" ] || { printf 'ERRO: SHA-256 do ORIGINAL mudou durante a cópia (%s -> %s) — abortando.\n' "${COPY_SHA}" "${COPY_SHA2}" >&2; exit 71; }
+gzip -t "${WORK_COPY}" || { printf 'ERRO: cópia de trabalho falhou em gzip -t — abortando (o ORIGINAL não foi alterado).\n' >&2; exit 71; }
+COPY_FINAL_SHA="$(sha256sum "${WORK_COPY}" | awk '{print $1}')"
+if [ "${COPY_FINAL_SHA}" != "${COPY_SHA}" ]; then
+    printf 'AVISO: SHA-256 da cópia difere do original (%s vs %s) — seguindo com a cópia (gzip -t OK), mas anote.\n' "${COPY_FINAL_SHA}" "${COPY_SHA}" >&2
+fi
+BACKUP_FILE="${WORK_COPY}"
+printf 'Cópia de trabalho: %s\n' "${WORK_COPY}"
+printf 'SHA-256 original: %s (inalterado)\n\n' "${COPY_SHA}"
 LOG_FILE="${OUT_DIR}/restauracao-${CONTAINER}-${STAMP}.log"
 
 printf '=================================================================\n'
 printf 'RESTAURAÇÃO LIMPA — %s %s\n' "${SCRIPT_NAME}" "${SCRIPT_VERSION}"
-printf 'Backup      : %s\n' "${BACKUP_ABS}"
+printf 'Backup      : %s (cópia de trabalho; ORIGINAL intacto em %s)\n' "${BACKUP_FILE}" "${BACKUP_ABS}"
 printf 'Contêiner   : %s (NOVO — aborta se já existir)\n' "${CONTAINER}"
 printf 'Imagem      : %s\n' "${IMAGE}"
 printf 'Porta host  : %s (apenas 127.0.0.1 local; nada externo)\n' "${HOST_PORT}"
@@ -207,8 +249,8 @@ CREATE EXTENSION IF NOT EXISTS pgjwt;
 CREATE EXTENSION IF NOT EXISTS pgsodium;
 SQL
 
-printf '[4/6] Copiando o .sql.gz para dentro do contêiner (/tmp/backup.sql.gz)...\n'
-docker cp "${BACKUP_ABS}" "${CONTAINER}:/tmp/backup.sql.gz"
+printf '[4/6] Copiando a CÓPIA de trabalho do .sql.gz para dentro do contêiner (/tmp/backup.sql.gz)...\n'
+docker cp "${BACKUP_FILE}" "${CONTAINER}:/tmp/backup.sql.gz"
 docker exec "${CONTAINER}" gzip -t /tmp/backup.sql.gz
 printf '      integridade gzip dentro do contêiner: OK.\n'
 

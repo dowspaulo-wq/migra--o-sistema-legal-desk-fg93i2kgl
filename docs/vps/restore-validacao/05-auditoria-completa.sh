@@ -2,26 +2,30 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 5 (ORQUESTRADOR)
 # Script: docs/vps/restore-validacao/05-auditoria-completa.sh
-# Versão: v1.0.0
+# Versão: v1.1.0
 #
-# FINALIDADE: UM único comando que executa, EM ORDEM, os três passos já
-# existentes do kit — 01 (diagnóstico do dump), 02 (restauração em contêiner
-# NOVO) e 03 (validação somente leitura) — e consolida tudo em UM relatório
-# (relatorio-auditoria-<data>.txt) com veredito automático fundamentado:
-# RECUPERÁVEL / PARCIALMENTE RECUPERÁVEL / NÃO COMPROVADO.
+# FINALIDADE: UM único comando que executa, EM ORDEM, o download do backup da
+# VPS (OPCIONAL, somente-leitura via 06), o diagnóstico do dump (01), a
+# restauração em contêiner NOVO (02) e a validação somente leitura (03) — e
+# consolida tudo em UM relatório (relatorio-auditoria-<data>.txt) com veredito
+# automático fundamentado: RECUPERÁVEL / PARCIALMENTE RECUPERÁVEL /
+# NÃO COMPROVADO.
 #
 # O 05 NÃO duplica a lógica dos passos: chama os scripts existentes e apenas
 # analisa os relatórios e logs que ELES produzem. Ele próprio só faz
 # verificações preliminares, leitura de arquivos e classificação de erros.
 #
-# Uso:
+# Uso (DENTRO do WSL2, no diretório de trabalho do usuário — SEM caminho fixo):
 #   bash ./05-auditoria-completa.sh CAMINHO_DO_BACKUP.sql.gz \
-#        [NOME_DO_CONTAINER] [--graphql] [--out DIRETORIO]
+#        [NOME_DO_CONTAINER] [--vps USUARIO@HOST] [--periodo diario] [--graphql] [--out DIRETORIO]
 #
-#   Exemplo (Windows, chamando o WSL2):
-#     wsl -e bash -lc "cd /mnt/c/Users/dowsp/DPSJUR-Backup-Teste && \
-#       bash ./05-auditoria-completa.sh ./sbjur_backup_2026-11-11_030001.sql.gz \
-#       dpsjur-restore-final"
+#   Exemplo (WSL2, diretório atual do usuário):
+#     cd ~/dpsjur-backup-teste && bash ./05-auditoria-completa.sh . \
+#       --vps root@2.25.181.69
+#
+#   Se BACKUP_FILE for ".", o 05 baixa o backup MAIS RECENTE da VPS (período
+#   "diario" por padrão) via 06-baixar-backup-vps.sh antes de qualquer outra
+#   coisa. Sem --vps, o .sql.gz informado é usado como está.
 #
 # Flags:
 #   --graphql   restauração ADICIONAL da cópia de trabalho corrigida de GraphQL
@@ -79,7 +83,7 @@
 #   0  auditoria concluída (veredito no relatório e no stdout)
 #   64 uso incorreto (argumento) · 66 arquivo não encontrado · 69 comando
 #   ausente · 70 ambiente (fora de WSL / Docker indisponível / endpoint
-#   Docker remoto) · 71 verificação preliminar (bash -n / gzip -t) ·
+#   Docker remoto / SSH falhou) · 71 verificação preliminar (bash -n / gzip -t) ·
 #   73 contêiner alvo já existe · e, se uma etapa 01/02/03 falhar, o código
 #   DELA é repassado (o relatório é gerado mesmo assim).
 #
@@ -95,13 +99,14 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="05-auditoria-completa.sh"
-readonly SCRIPT_VERSION="v1.0.0"
+readonly SCRIPT_VERSION="v1.1.0"
 readonly SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 readonly SCRIPT_DIR="$(dirname "${SELF}")"
 
 readonly S01="${SCRIPT_DIR}/01-diagnostico-backup.sh"
 readonly S02="${SCRIPT_DIR}/02-restaurar-limpo.sh"
 readonly S03="${SCRIPT_DIR}/03-validar-restauracao.sh"
+readonly S06="${SCRIPT_DIR}/06-baixar-backup-vps.sh"
 
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly IMAGE="supabase/postgres:15.8.1.085"
@@ -110,21 +115,29 @@ readonly GRAPHQL_WORK_SQL="/tmp/dpsjur_restore_trabalho.sql"
 # e contagens, nunca dados de linhas.
 readonly ESSENTIALS="clients cases tasks transactions leads settings"
 
+# Handoff 05→06: o 06 imprime DOWNLOADED_FILE=<nome> e o 05 consome exatamente
+# esse nome — nenhum caminho fixo de perfil Windows é usado em nenhum dos dois.
 # Evidência de erro AMBIENTAL: somente padrões com objeto conhecido de
 # sistema/nuvem Supabase. Qualquer linha de erro fora destes padrões é
 # tratada como NÃO CLASSIFICADA (e força veredito NÃO COMPROVADO).
 readonly AMBIENT_RE='pgrst_drop_watch|must be owner of event trigger|pg_net|pg_graphql|pgsodium|pgjwt|pg_plan_filter|supautils|pgaudit|supabase_auth_admin|supabase_storage_admin|supabase_realtime_admin|supabase_read_only_user|supabase_functions_admin|supabase_read_replica|role "authenticator"|role "service_role"|role "anon"|role "authenticated"|role "pgbouncer"|schema "net"|extension "[A-Za-z_]+" already exists'
 
 usage() {
-    printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [NOME_DO_CONTAINER] [--graphql] [--out DIRETORIO]\n' "${SCRIPT_NAME}"
-    printf '\nOrquestra 01 (diagnóstico) → 02 (restauração em contêiner NOVO) → 03 (validação)\n'
-    printf 'e gera UM relatório com veredito: RECUPERÁVEL / PARCIALMENTE RECUPERÁVEL / NÃO COMPROVADO.\n'
+    printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [NOME_DO_CONTAINER] [--vps USUARIO@HOST] [--periodo P] [--graphql] [--out DIRETORIO]\n' "${SCRIPT_NAME}"
+    printf '\nOrquestra [download VPS opcional via 06] → 01 (diagnóstico) → 02 (restauração em\n'
+    printf 'contêiner NOVO) → 03 (validação) e gera UM relatório com veredito:\n'
+    printf 'RECUPERÁVEL / PARCIALMENTE RECUPERÁVEL / NÃO COMPROVADO (default seguro).\n'
     printf '  NOME_DO_CONTAINER  default: %s (precisa ser um nome NOVO)\n' "${DEFAULT_CONTAINER}"
+    printf '  --vps USUARIO@HOST baixa o backup MAIS RECENTE da VPS via 06 (SSH/SCP somente\n'
+    printf '                     leitura; chave do usuário; sem credencial versionada) antes\n'
+    printf '                     de qualquer restore — e o RESTORE USA UMA CÓPIA local.\n'
+    printf '  --periodo P        subpasta da VPS: diario (default) | semanal | mensal\n'
     printf '  --graphql          restauração ADICIONAL (nunca por padrão) da cópia corrigida\n'
     printf '                     de GraphQL em %s, em contêiner próprio\n' "${GRAPHQL_WORK_SQL}"
     printf '                     (<container>-graphql); resultado apenas informativo.\n'
     printf '  --out DIRETORIO    onde gravar os relatórios (padrão: ao lado do .sql.gz)\n'
-    printf '\nNada toca na VPS, em produção, em contêiner existente ou no backup original.\n'
+    printf '\nNada toca na VPS além de ls/sha256sum/scp-download (via 06), em produção, em\n'
+    printf 'contêiner existente ou no backup original (o restore usa uma CÓPIA).\n'
 }
 
 die() { # $1=código  rest=mensagem
@@ -150,10 +163,15 @@ BACKUP_FILE=""
 CONTAINER="${DEFAULT_CONTAINER}"
 OUT_DIR=""
 FLAG_GRAPHQL=0
+FLAG_VPS=0
+VPS_HOST=""
+VPS_PERIODO="diario"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --graphql) FLAG_GRAPHQL=1 ;;
+        --vps)     shift; VPS_HOST="${1:?--vps requer USUARIO@HOST}"; FLAG_VPS=1 ;;
+        --periodo) shift; VPS_PERIODO="${1:?--periodo requer diario|semanal|mensal}" ;;
         --out)     shift; OUT_DIR="${1:?--out requer um diretório}" ;;
         --help|-h) usage; exit 0 ;;
         -*)        printf 'Argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 64 ;;
@@ -170,7 +188,43 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-[ -n "${BACKUP_FILE}" ] || { printf 'ERRO: informe o caminho do .sql.gz como primeiro argumento.\n' >&2; usage >&2; exit 64; }
+# ----------------------------------------------------------------------------
+# [V] Download opcional da VPS (06, somente leitura) — ANTES de qualquer restore.
+#     Com --vps, BACKUP_FILE deve ser "." (o 06 escolhe o mais recente) ou um
+#     nome de arquivo específico. Sem --vps, o .sql.gz informado é usado como está.
+# ----------------------------------------------------------------------------
+if [ "${FLAG_VPS}" -eq 1 ]; then
+    [ -f "${S06}" ] || die 66 "script 06 não encontrado: ${S06}"
+    bash -n "${S06}" || die 71 "erro de sintaxe em ${S06}"
+    [ -x "${S06}" ] || die 66 "script 06 sem permissão de execução (corrija com: chmod +x ${S06})"
+    case "${BACKUP_FILE}" in
+        ""|.)
+            printf '[V] Baixando o backup MAIS RECENTE da VPS (%s, período %s) via 06 — somente leitura remota...\n' "${VPS_HOST}" "${VPS_PERIODO}"
+            set +o errexit
+            DL_OUT="$(bash "${S06}" --host "${VPS_HOST}" --periodo "${VPS_PERIODO}" 2>&1)"
+            RC06=$?
+            set -o errexit
+            printf '%s\n' "${DL_OUT}"
+            [ "${RC06}" -eq 0 ] || die 70 "download da VPS falhou (06 código ${RC06}) — nenhuma auditoria foi iniciada; a VPS não foi alterada"
+            BACKUP_FILE="$(printf '%s\n' "${DL_OUT}" | sed -n 's/^DOWNLOADED_FILE=//p' | tail -1)"
+            [ -n "${BACKUP_FILE}" ] || die 66 "download concluído mas o 06 não informou DOWNLOADED_FILE — abortando por segurança (nenhum arquivo é escolhido por conta própria)"
+            ;;
+        *)
+            printf '[V] Baixando o backup %s da VPS (%s) via 06 — somente leitura remota...\n' "${BACKUP_FILE}" "${VPS_HOST}"
+            set +o errexit
+            DL_OUT="$(bash "${S06}" --host "${VPS_HOST}" --periodo "${VPS_PERIODO}" --file "${BACKUP_FILE}" 2>&1)"
+            RC06=$?
+            set -o errexit
+            printf '%s\n' "${DL_OUT}"
+            [ "${RC06}" -eq 0 ] || die 70 "download da VPS falhou (06 código ${RC06}) — nenhuma auditoria foi iniciada; a VPS não foi alterada"
+            BACKUP_FILE="$(printf '%s\n' "${DL_OUT}" | sed -n 's/^DOWNLOADED_FILE=//p' | tail -1)"
+            [ -n "${BACKUP_FILE}" ] || die 66 "download concluído mas o 06 não informou DOWNLOADED_FILE — abortando por segurança"
+            ;;
+    esac
+    printf '[V] Download concluído: %s (o original na VPS permanece intacto).\n\n' "${BACKUP_FILE}"
+fi
+
+[ -n "${BACKUP_FILE}" ] || { printf 'ERRO: informe o caminho do .sql.gz como primeiro argumento (ou use --vps USUARIO@HOST com "." para baixar o mais recente).\n' >&2; usage >&2; exit 64; }
 [ -f "${BACKUP_FILE}" ] || die 66 "arquivo de backup não encontrado: ${BACKUP_FILE}"
 
 BACKUP_ABS="$(cd "$(dirname "${BACKUP_FILE}")" && pwd)/$(basename "${BACKUP_FILE}")"
@@ -222,36 +276,65 @@ for CMD_NEEDED in docker gzip sha256sum bash awk grep sed; do
 done
 PRELIM_NOTAS="${PRELIM_NOTAS}comandos: OK | "
 
-# 3) Docker com endpoint LOCAL (guarda anti-VPS: nunca tcp/ssh/http/npipe)
-DOCKER_EP="${DOCKER_HOST:-}"
-if [ -z "${DOCKER_EP}" ]; then
-    DOCKER_EP="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
-fi
-case "${DOCKER_EP}" in
-    tcp://*|ssh://*|http://*|https://*|npipe://*)
-        die 70 "endpoint do Docker NÃO é local (${DOCKER_EP}). Este kit só opera com socket Unix local — abortando."
-        ;;
-esac
-docker info >/dev/null 2>&1 || die 70 "Docker não respondeu (daemon parado?). Abra o Docker Desktop e rode novamente."
-PRELIM_NOTAS="${PRELIM_NOTAS}Docker local: OK | "
+# 3) Docker com endpoint LOCAL (guarda anti-VPS endurecida):
+#    - DOCKER_HOST herdado do ambiente é verificado PRIMEIRO (mesmo vazio, o
+#      contexto ativo do docker cli é consultado);
+#    - o ENDPOINT do contexto ativo do docker (docker context inspect) também é
+#      verificado, além do nome do contexto;
+#    - qualquer tcp://, ssh://, http(s)://, npipe:// — inclusive apontando para
+#      127.0.0.1 — é rejeitado: neste kit o Docker é SEMPRE socket Unix local
+#      (unix:///var/run/docker.sock), dentro do próprio WSL2.
+assert_docker_local() {
+    local EP="$1"
+    case "${EP}" in
+        ""|unix://*)
+            if [ -n "${EP}" ] && [ "${EP}" != "unix:///var/run/docker.sock" ] && [ ! -S "${EP#unix://}" ]; then
+                printf 'AVISO: socket Unix do Docker não encontrado em %s (seguindo; o docker info abaixo decide).\n' "${EP}" >&2
+            fi
+            return 0
+            ;;
+        tcp://*|ssh://*|http://*|https://*|npipe://*)
+            return 1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
 
-# 4) Scripts 01–03: existem, legíveis, executáveis
-for S in "${S01}" "${S02}" "${S03}"; do
+DOCKER_HOST_ENV="${DOCKER_HOST:-}"
+if [ -n "${DOCKER_HOST_ENV}" ]; then
+    assert_docker_local "${DOCKER_HOST_ENV}" || die 70 "DOCKER_HOST do ambiente NÃO é um socket Unix local (${DOCKER_HOST_ENV}). Este kit só opera com Docker local no próprio WSL2 — abortando antes de qualquer restore."
+fi
+DOCKER_EP_CTX="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
+if [ -n "${DOCKER_EP_CTX}" ]; then
+    assert_docker_local "${DOCKER_EP_CTX}" || die 70 "o contexto ATIVO do Docker cli NÃO é um socket Unix local (${DOCKER_EP_CTX}). Confira com: docker context ls — abortando antes de qualquer restore."
+fi
+DOCKER_CTX_NAME="$(docker context show 2>/dev/null || true)"
+if [ -n "${DOCKER_CTX_NAME}" ] && [ "${DOCKER_CTX_NAME}" != "default" ] && [ "${DOCKER_CTX_NAME}" != "desktop-linux" ]; then
+    printf 'AVISO: contexto Docker ativo é "%s" (não default/desktop-linux) — conferindo endpoint acima.\n' "${DOCKER_CTX_NAME}" >&2
+fi
+DOCKER_EP_FINAL="${DOCKER_HOST_ENV:-${DOCKER_EP_CTX:-unix:///var/run/docker.sock}}"
+docker info >/dev/null 2>&1 || die 70 "Docker não respondeu (daemon parado?). Abra o Docker Desktop e rode novamente."
+PRELIM_NOTAS="${PRELIM_NOTAS}Docker local (endpoint: ${DOCKER_EP_FINAL}): OK | "
+
+# 4) Scripts 01–03 (+06): existem, legíveis, executáveis
+for S in "${S01}" "${S02}" "${S03}" "${S06}"; do
     [ -f "${S}" ] || die 66 "script do kit não encontrado: ${S}"
     [ -r "${S}" ] || die 66 "script do kit sem permissão de leitura: ${S}"
     [ -x "${S}" ] || die 66 "script do kit sem permissão de execução: ${S} (corrija com: chmod +x ${S})"
 done
-PRELIM_NOTAS="${PRELIM_NOTAS}scripts 01–03: OK | "
+PRELIM_NOTAS="${PRELIM_NOTAS}scripts 01–03+06: OK | "
 
-# 5) bash -n nos 4 scripts (barreira inicial — NÃO prova funcionamento)
-for S in "${S01}" "${S02}" "${S03}" "${SELF}"; do
+# 5) bash -n nos 5 scripts (barreira inicial — NÃO prova funcionamento)
+for S in "${S01}" "${S02}" "${S03}" "${S06}" "${SELF}"; do
     if ! bash -n "${S}" 2> "${WORK}/bashn.err"; then
         printf 'ERRO: bash -n falhou em %s:\n' "${S}" >&2
         cat "${WORK}/bashn.err" >&2
         die 71 "erro de sintaxe em ${S} — corrija antes de qualquer restauração."
     fi
 done
-PRELIM_NOTAS="${PRELIM_NOTAS}bash -n (4 scripts): OK | "
+PRELIM_NOTAS="${PRELIM_NOTAS}bash -n (5 scripts): OK | "
 
 # 6) Integridade do backup: gzip -t + SHA-256
 if ! gzip -t "${BACKUP_ABS}" 2> "${WORK}/gzip.err"; then
@@ -532,8 +615,10 @@ fi
     printf '\n'
     printf '--- 0. Verificações preliminares (antes de qualquer restore) -----\n'
     printf '%s\n' "${PRELIM_NOTAS}"
-    printf 'bash -n nos 4 scripts: barreira inicial de sintaxe — NÃO prova funcionamento.\n'
-    printf 'O backup original NÃO foi modificado. Nenhum contêiner existente foi tocado.\n'
+    printf 'bash -n nos 5 scripts: barreira inicial de sintaxe — NÃO prova funcionamento.\n'
+    printf 'O backup original NÃO foi modificado (o 02 restaura de uma CÓPIA de trabalho;\n'
+    printf 'SHA-256 do original verificado antes e depois da cópia). Nenhum contêiner\n'
+    printf 'existente foi tocado.\n'
     printf '\n'
     printf '--- 1. Diagnóstico do dump (passo 01) ----------------------------\n'
     printf 'Código de saída : %s\n' "${RC01}"

@@ -2,12 +2,17 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 1
 # Script: docs/vps/restore-validacao/01-diagnostico-backup.sh
-# Versão: v1.0.0
+# Versão: v1.1.0
+# v1.1.0: acrescenta extração de COLUNAS por tabela (das seções CREATE TABLE,
+# seção máquina --- COLUNAS-DUMP --- consumida pelo 05) e de PERMISSÕES
+# (GRANT ... ON TABLE, seção máquina --- GRANTS-DUMP ---). Exemplos sem caminho
+# de perfil Windows fixo (o diretório de trabalho é o ATUAL do usuário).
 #
 # FINALIDADE: diagnóstico do arquivo de backup .sql.gz SEM abrir banco e SEM
 # restaurar nada. O caminho do arquivo é recebido como $1.
 #
-#   ./01-diagnostico-backup.sh /mnt/c/Users/dowsp/DPSJUR-Backup-Teste/sbjur_backup_2026-11-11_030001.sql.gz
+#   ./01-diagnostico-backup.sh ./sbjur_backup_2026-11-11_030001.sql.gz
+#   (a partir do diretório ATUAL que contém o .sql.gz — sem caminho fixo)
 #
 # O que é extraído (tudo via zcat/grep sobre o próprio .sql.gz):
 #   - cabeçalho do pg_dump (versão do pg_dump e do servidor de origem —
@@ -43,7 +48,8 @@ readonly SCRIPT_VERSION="v1.0.0"
 usage() {
     printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [--out DIRETORIO_DE_SAIDA]\n' "${SCRIPT_NAME}"
     printf '\nDiagnóstico SOMENTE LEITURA do .sql.gz (sem banco, sem restauração).\n'
-    printf '  CAMINHO_DO_BACKUP.sql.gz   arquivo de backup (ex.: /mnt/c/Users/dowsp/DPSJUR-Backup-Teste/sbjur_backup_2026-11-11_030001.sql.gz)\n'
+    printf '  CAMINHO_DO_BACKUP.sql.gz   arquivo de backup (caminho relativo ou absoluto;\n'
+    printf '                             ex.: ./sbjur_backup_2026-11-11_030001.sql.gz)\n'
     printf '  --out DIRETORIO            onde gravar o relatório (padrão: ao lado do .sql.gz)\n'
 }
 
@@ -86,6 +92,9 @@ mkdir -p "${OUT_DIR}"
 
 STAMP="$(date +%Y-%m-%d_%H%M%S)"
 REPORT="${OUT_DIR}/diagnostico-backup-${STAMP}.txt"
+COL_TMP="${OUT_DIR}/.colunas-dump-${STAMP}.tmp"
+GRANT_TMP="${OUT_DIR}/.grants-dump-${STAMP}.tmp"
+trap 'rm -f "${COL_TMP}" "${GRANT_TMP}"' EXIT
 
 # ------------------------------------------------------------------------------
 # Coleta — TODA leitura é sobre o arquivo local informado. Nada é enviado a
@@ -168,6 +177,62 @@ REPORT="${OUT_DIR}/diagnostico-backup-${STAMP}.txt"
     printf 'CREATE SEQUENCE : %s\n' "$(zcat "${BACKUP_ABS}" | grep -cE '^CREATE SEQUENCE ' || true)"
     printf 'CREATE TRIGGER  : %s\n' "$(zcat "${BACKUP_ABS}" | grep -cE '^CREATE TRIGGER ' || true)"
     printf 'CREATE VIEW     : %s\n' "$(zcat "${BACKUP_ABS}" | grep -cE '^CREATE (MATERIALIZED )?VIEW ' || true)"
+    printf '\n'
+
+    # -- Colunas por tabela (das seções CREATE TABLE) ---------------------------------
+    # Duas saídas: resumo "schema.tabela | colunas" e seção MÁQUINA
+    # --- COLUNAS-DUMP --- com "schema.tabela.coluna" (consumida pelo 05).
+    printf -- '--- Colunas por tabela (CREATE TABLE) -------------------------------\n'
+    zcat "${BACKUP_ABS}" | awk '
+        /^CREATE TABLE /{ t=$3; gsub(/"/,"",t); sub(/;$/,"",t); intab=1; n[t]=0; next }
+        intab && /^\);/{ intab=0; next }
+        intab {
+            line=$0; sub(/^[[:space:]]+/, "", line)
+            if (line ~ /^(CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE)/) next
+            split(line, a, /[ \t]+/); col=a[1]; gsub(/"/, "", col)
+            if (col != "") { n[t]++; printf "COL|%s.%s\n", t, col }
+            next
+        }
+        END { for (k in n) printf "CNT|%s|%d\n", k, n[k] }
+    ' > "${COL_TMP}" || true
+    grep '^CNT|' "${COL_TMP}" | sort | sed 's/^CNT|//; s/|/ | /' || true
+    printf 'TOTAL de tabelas com colunas extraídas : %s\n' "$(grep -c '^CNT|' "${COL_TMP}" || true)"
+    printf 'TOTAL de colunas extraídas             : %s\n' "$(grep -c '^COL|' "${COL_TMP}" || true)"
+    printf '\n--- COLUNAS-DUMP ---\n'
+    grep '^COL|' "${COL_TMP}" | sed 's/^COL|//' | sort || true
+    printf '--- FIM-COLUNAS-DUMP ---\n'
+    printf '\n'
+
+    # -- Permissões (GRANT ... ON TABLE) ----------------------------------------------
+    # Seção MÁQUINA --- GRANTS-DUMP --- com "schema.tabela|papel" (consumida pelo 05).
+    printf -- '--- Permissões (GRANT ... ON TABLE) ----------------------------------\n'
+    zcat "${BACKUP_ABS}" | grep -E '^GRANT .* ON TABLE ' | awk '
+    {
+        match($0, / ON TABLE /)
+        head = substr($0, 1, RSTART - 1)   # "GRANT SELECT, INSERT"
+        rest = substr($0, RSTART + RLENGTH)
+        sub(/^GRANT[[:space:]]+/, "", head)
+        privs = head
+        objs = rest; roles = ""
+        if (match(rest, / TO /)) {
+            objs = substr(rest, 1, RSTART - 1)
+            roles = substr(rest, RSTART + RLENGTH)
+            sub(/;.*/, "", roles)
+        }
+        sub(/;.*/, "", objs); gsub(/"/, "", objs)
+        n = split(objs, ol, /[[:space:]]*,[[:space:]]*/)
+        r = split(roles, rl, /[[:space:]]*,[[:space:]]*/)
+        for (i = 1; i <= n; i++) for (j = 1; j <= r; j++) print ol[i] "|" rl[j] "|" privs
+    }' | sort -u > "${GRANT_TMP}" || true
+    printf 'Total de concessões (tabela × papel × privilégios): %s\n' "$(wc -l < "${GRANT_TMP}" | tr -d ' ')"
+    printf 'Tabelas com GRANT no dump: %s\n' "$(cut -d'|' -f1 "${GRANT_TMP}" | sort -u | wc -l | tr -d ' ')"
+    printf '\n--- GRANTS-DUMP ---\n'
+    cut -d'|' -f1,2 "${GRANT_TMP}" | sort -u || true
+    printf '--- FIM-GRANTS-DUMP ---\n'
+    printf '\n'
+    printf '>> As concessões completas (com privilégios) ficam neste relatório apenas\n'
+    printf '>> como contagens; a seção máquina acima lista SOMENTE tabela e papel —\n'
+    printf '>> nenhum dado de linha ou credencial é extraído.\n'
     printf '\n'
 
     # -- COPY (tabelas com dados) -------------------------------------------------------
