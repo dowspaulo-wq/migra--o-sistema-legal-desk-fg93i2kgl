@@ -2,7 +2,7 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 2
 # Script: docs/vps/restore-validacao/02-restaurar-limpo.sh
-# Versão: v2.3.0
+# Versão: v2.5.0
 # v2.3.0 (0.0.720 — correção da FALHA REAL de 07/12/2026, exit 71):
 #   CÓPIA BINÁRIA DIRETA — a cópia de trabalho era criada com
 #   `gzip -c -d ORIGINAL | gzip -c > CÓPIA` e depois EXIGIDA byte-idêntica
@@ -74,6 +74,17 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="02-restaurar-limpo.sh"
+# v2.5.0 (0.0.722 — pendência do usuário): a integridade DENTRO do contêiner
+#   ganhou código PRÓPRIO (exit 74 — o 72 já é a falha de criação da rede
+#   isolada, e reutilizá-lo deixaria as causas indistinguíveis):
+#   - sha256sum INDETERMINADO dentro do contêiner (comando ausente/falho, hash
+#     vazio) = FALHA FATAL (exit 74), não um falso "OK";
+#   - DIVERGÊNCIA do SHA dentro do contêiner = exit 74 (antes 71);
+#   - gzip -t dentro do contêiner agora é EXPLÍCITO: antes uma falha morria com
+#     exit genérico 1 (errexit), sem result-file e sem código próprio;
+#   - os três caminhos fatais desta etapa gravam COPY_SHA_OK=0 no result-file
+#     (writer único write_res_failure) — COPY_SHA_OK só vira 1 com a identidade
+#     comprovada dentro E fora do contêiner.
 # v2.4.0 (0.0.720 — pendência do usuário): COPY_SHA_OK só vale 1 com a prova
 # DENTRO do contêiner também confirmada (antes era marcado 1 logo após a cópia
 # de trabalho, antes do docker cp); a checagem interna compara explicitamente
@@ -86,7 +97,7 @@ readonly SCRIPT_NAME="02-restaurar-limpo.sh"
 #     DIVERGÊNCIA = FALHA FATAL (era apenas aviso — copy_sha_ok vai ao result-file);
 #   - psql de papéis extras SEM -i nem stdin: chamada interativa com docker exec
 #     sem -i quebra execução automatizada; agora é -c com identificador validado.
-readonly SCRIPT_VERSION="v2.4.0"
+readonly SCRIPT_VERSION="v2.5.0"
 readonly IMAGE="supabase/postgres:15.8.1.085"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly HOST_PORT="${SUPABASE_RESTORE_PORT:-15433}"
@@ -114,7 +125,8 @@ usage() {
     printf '                     ERROS_AMBIENTAIS=…, ERROS_NAO_CLASSIFICADAS=…,\n'
     printf '                     COPY_SHA_OK=…, COPY_SHA=… (lido pelo 05).\n'
     printf '                     COPY_SHA_OK=1 só após SHA-256 conferido DENTRO do\n'
-    printf '                     contêiner; divergência grava 0 e aborta (exit 71)\n'
+    printf '                     contêiner; divergência/indeterminação grava 0 e\n'
+    printf '                     aborta (exit 74)\n'
 }
 
 BACKUP_FILE=""
@@ -196,6 +208,26 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# ------------------------------------------------------------------------------
+# v2.5.0 — writer ÚNICO do result-file de FALHA de integridade da etapa de
+# transferência para o contêiner (sha indeterminado, SHA divergente, gzip -t
+# falho): grava COPY_SHA_OK=0 e o SHA da cópia de trabalho. Chamado ANTES de
+# cada exit 74 desta etapa; exige LOG_FILE já definido.
+# ------------------------------------------------------------------------------
+write_res_failure() {
+    [ -n "${RES_FILE}" ] || return 0
+    {
+        printf 'LOG=%s\n' "${LOG_FILE}"
+        printf 'PSQL_RC=\n'
+        printf 'ERROS_TOTAL=\n'
+        printf 'ERROS_AMBIENTAIS=\n'
+        printf 'ERROS_NAO_CLASSIFICADAS=\n'
+        printf 'COPY_SHA_OK=0\n'
+        printf 'COPY_SHA=%s\n' "${COPY_FINAL_SHA}"
+    } > "${RES_FILE}" 2>/dev/null || true
+    chmod 600 "${RES_FILE}" 2>/dev/null || true
+}
+
 require_cmd() {
     command -v "$1" >/dev/null 2>&1 || { printf 'ERRO: comando obrigatório ausente: %s\n' "$1" >&2; exit 69; }
 }
@@ -238,7 +270,7 @@ mkdir -p "${OUT_DIR}"
 chmod 700 "${OUT_DIR}" 2>/dev/null || true
 WORK_COPY="$(mktemp "${OUT_DIR}/.restore-copy-${STAMP}-XXXXXX.sql.gz")"
 # v2.3.0 — gzip -t no ORIGINAL antes da cópia (prova de integridade do original).
-gzip -t "${BACKUP_ABS}" || { printf 'ERRO: ORIGINAL falhou em gzip -t antes da cópia — abortando (o ORIGINAL não foi alterado).\n' "${BACKUP_ABS}" >&2; exit 71; }
+gzip -t "${BACKUP_ABS}" || { printf 'ERRO: ORIGINAL (%s) falhou em gzip -t antes da cópia — abortando (o ORIGINAL não foi alterado).\n' "${BACKUP_ABS}" >&2; exit 71; }
 COPY_SHA="$(sha256sum "${BACKUP_ABS}" | awk '{print $1}')"
 printf 'Copiando backup para cópia de trabalho com cp BINÁRIO DIRETO (o ORIGINAL não é tocado; nenhum byte é transformado)...\n'
 # v2.3.0: cp binário direto — NÃO descompacta/recompacta (o gzip recompactado
@@ -391,32 +423,40 @@ CREATE EXTENSION IF NOT EXISTS pgsodium;
 SQL
 
 printf '[4/6] Copiando a CÓPIA de trabalho do .sql.gz para dentro do contêiner (/tmp/backup.sql.gz)...\n'
-docker cp "${BACKUP_FILE}" "${CONTAINER}:/tmp/backup.sql.gz"
+# v2.5.0: o docker cp também é explícito — sem isso, uma falha da transferência
+# morria com exit genérico 1 (errexit), sem result-file e sem código próprio.
+if ! docker cp "${BACKUP_FILE}" "${CONTAINER}:/tmp/backup.sql.gz"; then
+    printf 'ERRO FATAL: docker cp falhou ao transferir a cópia de trabalho para o contêiner — abortando antes do restore (o ORIGINAL não foi alterado).\n' >&2
+    write_res_failure
+    exit 74
+fi
 # v2.3.0: prova de integridade DENTRO do contêiner — o hash é calculado NO
 # contêiner e confrontado com o SHA da cópia de trabalho: transferência
-# corrompida/truncada (docker cp) aborta ANTES de qualquer restore (exit 71).
+# corrompida/truncada (docker cp) aborta ANTES de qualquer restore.
 # v2.4.0: o SHA calculado NO contêiner é confrontado com o SHA-256 da CÓPIA DE
 # TRABALHO (COPY_FINAL_SHA) — a prova é da TRANSFERÊNCIA para dentro do
-# contêiner, não só da cópia local. Divergência = falha fatal (exit 71) com
-# COPY_SHA_OK gravado como 0 no result-file (o 05 força NÃO COMPROVADO).
-CONTAINER_SHA="$(docker exec "${CONTAINER}" sha256sum /tmp/backup.sql.gz | awk '{print $1}')"
+# contêiner, não só da cópia local.
+# v2.5.0: divergência OU INDETERMINAÇÃO (sha256sum ausente/falho dentro do
+# contêiner, hash vazio) = FALHA FATAL com código PRÓPRIO (exit 74) e
+# COPY_SHA_OK=0 no result-file; gzip -t dentro do contêiner é explícito (antes
+# morria com exit genérico 1). COPY_SHA_OK só vira 1 com a identidade
+# comprovada dentro E fora do contêiner.
+CONTAINER_SHA="$(docker exec "${CONTAINER}" sha256sum /tmp/backup.sql.gz 2>/dev/null | awk '{print $1}')" || true
+if [ -z "${CONTAINER_SHA}" ]; then
+    printf 'ERRO FATAL: sha256sum DENTRO do contêiner não produziu hash (comando ausente ou falhou) — integridade da transferência INDETERMINADA; abortando antes do restore (o ORIGINAL não foi alterado).\n' >&2
+    write_res_failure
+    exit 74
+fi
 if [ "${CONTAINER_SHA}" != "${COPY_FINAL_SHA}" ]; then
     printf 'ERRO FATAL: SHA-256 do backup DENTRO do contêiner diverge da cópia de trabalho (%s vs %s) — transferência corrompida; abortando antes do restore (o ORIGINAL não foi alterado).\n' "${CONTAINER_SHA}" "${COPY_FINAL_SHA}" >&2
-    if [ -n "${RES_FILE}" ]; then
-        {
-            printf 'LOG=%s\n' "${LOG_FILE}"
-            printf 'PSQL_RC=\n'
-            printf 'ERROS_TOTAL=\n'
-            printf 'ERROS_AMBIENTAIS=\n'
-            printf 'ERROS_NAO_CLASSIFICADAS=\n'
-            printf 'COPY_SHA_OK=0\n'
-            printf 'COPY_SHA=%s\n' "${COPY_FINAL_SHA}"
-        } > "${RES_FILE}" 2>/dev/null || true
-        chmod 600 "${RES_FILE}" 2>/dev/null || true
-    fi
-    exit 71
+    write_res_failure
+    exit 74
 fi
-docker exec "${CONTAINER}" gzip -t /tmp/backup.sql.gz
+if ! docker exec "${CONTAINER}" gzip -t /tmp/backup.sql.gz; then
+    printf 'ERRO FATAL: gzip -t do backup DENTRO do contêiner falhou — arquivo truncado/corrompido na transferência; abortando antes do restore (o ORIGINAL não foi alterado).\n' >&2
+    write_res_failure
+    exit 74
+fi
 COPY_SHA_OK="1"
 printf '      integridade gzip + SHA-256 dentro do contêiner: OK (idêntico à cópia de trabalho).\n'
 

@@ -79,6 +79,10 @@ readonly SCRIPT_NAME="05-auditoria-completa.sh"
 #   veredito — o resumo do 02 agora inclui COPY_SHA_OK (cópia de trabalho
 #   byte-idêntica ao ORIGINAL): COPY_SHA_OK ausente ou != 1 força NÃO COMPROVADO
 #   (antes uma divergência de SHA era só aviso e o veredito podia sair positivo).
+# v2.3.0 (0.0.723 — result-files lidos POR COMPLETO): o passo F agora lê
+#   TAMBÉM COPY_SHA do 02 (confrontada com o SHA-256 recalculado pelo 05 sobre
+#   o backup em uso) e COMPARACAO_CONJUNTOS do 03 (= 5) — antes o comentário do
+#   próprio 03 prometia essa conferência e ela nunca existia.
 # v2.2.1 (0.0.719 — guardas da retomada realmente aplicadas): as exigências
 #   descritas acima em v2.2.0 estavam SÓ NO COMENTÁRIO — o ramo --backup-local
 #   aceitava qualquer caminho (mesmo dentro do repositório Git) e tratava o
@@ -519,7 +523,23 @@ if [ "${COPY_SHA_OK_VAL}" != "1" ]; then
    note "F veredito        : NÃO COMPROVADO (integridade da cópia de trabalho não comprovada)"
    finish 16 "NÃO COMPROVADO" "integridade da cópia de trabalho não comprovada: COPY_SHA_OK=${COPY_SHA_OK_VAL:-ausente} no resumo do 02 (${RES_02})"
 fi
-note "F passo 02        : OK (psql rc=0; erros totais=${ERROS_TOTAL}, ambientais=${ERROS_AMB}, não classificados=0; cópia de trabalho byte-idêntica)"
+# v2.3.0 — COPY_SHA também é lida e CONFRONTADA: o SHA-256 da cópia de trabalho
+# (que o 02 provou byte-idêntica ao ORIGINAL, dentro E fora do contêiner) deve
+# bater com o SHA-256 calculado AGORA pelo 05 sobre o MESMO arquivo de backup
+# que lhe foi passado. Ausente, malformado ou divergente = result-file
+# corrompido/adulterado ⇒ NÃO COMPROVADO.
+COPY_SHA_VAL="$(read_kv "${RES_02}" "COPY_SHA")" || COPY_SHA_VAL=""
+case "${COPY_SHA_VAL}" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) note "F veredito        : NÃO COMPROVADO (COPY_SHA ausente/malformada no resumo do 02)"
+       finish 16 "NÃO COMPROVADO" "resumo do 02 corrompido: COPY_SHA ausente ou malformada (${RES_02})" ;;
+esac
+SHA_INPUT="$(sha256sum "${BACKUP_FILE}" | awk '{print $1}')"
+if [ "${SHA_INPUT}" != "${COPY_SHA_VAL}" ]; then
+    note "F veredito        : NÃO COMPROVADO (COPY_SHA não confere com o backup em uso)"
+    finish 16 "NÃO COMPROVADO" "COPY_SHA do 02 diverge do SHA-256 do backup em uso — result-file de outra execução ou corrompido"
+fi
+note "F passo 02        : OK (psql rc=0; erros totais=${ERROS_TOTAL}, ambientais=${ERROS_AMB}, não classificados=0; cópia byte-idêntica dentro e fora do contêiner; SHA confere com o backup em uso)"
 
 # F.3 — incompletudes (passo 03): arquivo deve existir, ser legível e trazer
 # COMPARACAO_RODOU=1 e os 7 contadores numéricos. Ausência/invalidade de
@@ -532,6 +552,15 @@ COMPARACAO_RODOU="$(read_kv "${INCOMP_FILE}" "COMPARACAO_RODOU")" || { note "F v
 if [ "${COMPARACAO_RODOU}" != "1" ]; then
     note "F veredito        : NÃO COMPROVADO (comparação origem×destino não rodou)"
     finish 16 "NÃO COMPROVADO" "comparação origem×destino não foi executada pelo 03 (COMPARACAO_RODOU=${COMPARACAO_RODOU})"
+fi
+# v2.3.0 — COMPARACAO_CONJUNTOS (gravado pelo 03, que documenta que o 05 o
+# confere): precisa valer exatamente 5 — os cinco conjuntos comparados (tabelas,
+# colunas, grants, extensões, funções). Valor ausente/divergente = comparação
+# parcial ⇒ NÃO COMPROVADO.
+COMPARACAO_CONJ="$(read_kv "${INCOMP_FILE}" "COMPARACAO_CONJUNTOS")" || COMPARACAO_CONJ=""
+if [ "${COMPARACAO_CONJ}" != "5" ]; then
+    note "F veredito        : NÃO COMPROVADO (comparação incompleta: COMPARACAO_CONJUNTOS=${COMPARACAO_CONJ:-ausente})"
+    finish 16 "NÃO COMPROVADO" "comparação origem×destino incompleta: COMPARACAO_CONJUNTOS=${COMPARACAO_CONJ:-ausente} (esperado 5)"
 fi
 INCOMPLETUDES=0
 MISSING_KEYS=""
