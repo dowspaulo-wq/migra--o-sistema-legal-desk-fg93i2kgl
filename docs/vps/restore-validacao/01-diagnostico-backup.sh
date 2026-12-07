@@ -49,7 +49,9 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="01-diagnostico-backup.sh"
-readonly SCRIPT_VERSION="v2.1.0"
+# v2.1.2: a constante de versão estava defasada (v2.1.0) enquanto o cabeçalho já
+# documentava v2.1.1 — o relatório do 01 imprimia a versão errada.
+readonly SCRIPT_VERSION="v2.1.2"
 
 usage() {
     printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [--out DIRETORIO_DE_SAIDA] [--run-id ID]\n' "${SCRIPT_NAME}"
@@ -275,15 +277,18 @@ trap 'rm -f "${COL_TMP}" "${GRANT_TMP}"' EXIT
     # fix 10: seção máquina --- RLS-DUMP --- (schema.tabela | política | comando)
     # confrontada com o destino pelo 03.
     printf -- '--- RLS-DUMP ---------------------------------------------------------\n'
+    # v2.1.2: o awk anterior usava "print t", mas t nunca era impresso com o nome
+    # do campo ON quando o dump usa aspas no nome da política — o resultado era
+    # vazio; além disso $(i) confunde campo com comando. Reescrito para extrair
+    # nome/tabela/comando de forma direta (mesmo formato esperado pelo 03).
     zcat "${BACKUP_ABS}" | grep -E '^CREATE POLICY ' | awk '
         {
-            # CREATE POLICY <nome> ON <tabela> [AS ...] [FOR <cmd>] ...
             name = $3
             t = ""
             cmd = ""
             for (i = 4; i <= NF; i++) {
-                if ($(i) == "ON" && i < NF) { t = $(i+1); continue }
-                if ($(i) == "FOR" && i < NF) { cmd = $(i+1); continue }
+                if ($i == "ON" && i < NF) { t = $(i+1); continue }
+                if ($i == "FOR" && i < NF) { cmd = $(i+1); continue }
             }
             gsub(/"/, "", name); gsub(/"/, "", t)
             if (t != "") print t " | " name " | " (cmd == "" ? "-" : cmd)

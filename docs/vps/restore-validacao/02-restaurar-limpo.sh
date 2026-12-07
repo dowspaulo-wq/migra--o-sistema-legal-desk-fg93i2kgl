@@ -2,7 +2,22 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 2
 # Script: docs/vps/restore-validacao/02-restaurar-limpo.sh
-# Versão: v1.1.0
+# Versão: v2.2.0
+# v2.2.0 (0.0.718 — correções de runtime não detectáveis por bash -n):
+#   trap único — havia TRÊS traps EXIT que se sobrescreviam (rm da cópia,
+#   rm da rede, cleanup_on_fail): só o último ficava ativo e a cópia de
+#   trabalho vazava. Agora há UM handler (on_exit) que remove a cópia, remove
+#   a rede isolada se o contêiner não estiver vivo e reporta a falha.
+#   cópia byte-idêntica — divergência de SHA-256 entre ORIGINAL e cópia de
+#   trabalho agora é FALHA FATAL (era apenas aviso); COPY_SHA_OK vai ao
+#   result-file e o 05 força NÃO COMPROVADO sem ele.
+#   papéis sem heredoc/-i — o psql dos donos extras recebia SQL por stdin num
+#   `docker exec` SEM -i (stdin nunca chegava) e usava :'role_name' DENTRO de
+#   bloco dollar-quoted ($$…$$), onde o psql NÃO interpola variáveis: o papel
+#   nunca era criado. Agora é -c com nome validado como identificador.
+#   código morto removido — o primeiro .pgpass gravado via echo com
+#   $SUPABASE_RESTORE_PG_PASSWORD (inexistente no contêiner) era sobrescrito
+#   logo em seguida pelo .pgpass via stdin.
 # v1.0.1: correção crítica — o psql agora recebe o SQL DESCOMPRIMIDO pelo stdin
 # (gunzip | psql, sem -f sobre o .sql.gz) e os heredocs de psql usam docker exec -i.
 # v1.1.0: guarda de endpoint Docker local (DOCKER_HOST + contexto ativo) e o
@@ -45,7 +60,14 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="02-restaurar-limpo.sh"
-readonly SCRIPT_VERSION="v2.1.0"
+# v2.2.0 (0.0.718): correções de runtime não detectáveis por bash -n:
+#   - trap ÚNICO e consistente (havia 3 traps EXIT que se sobrescreviam — só o
+#     último ficava ativo; a cópia de trabalho vazava e a rede órfã podia ficar);
+#   - cópia de trabalho byte-idêntica: SHA-256 original×cópia comparado e
+#     DIVERGÊNCIA = FALHA FATAL (era apenas aviso — copy_sha_ok vai ao result-file);
+#   - psql de papéis extras SEM -i nem stdin: chamada interativa com docker exec
+#     sem -i quebra execução automatizada; agora é -c com identificador validado.
+readonly SCRIPT_VERSION="v2.2.0"
 readonly IMAGE="supabase/postgres:15.8.1.085"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly HOST_PORT="${SUPABASE_RESTORE_PORT:-15433}"
@@ -113,6 +135,45 @@ if [ -n "${RUN_ID}" ]; then
     esac
 fi
 
+# ------------------------------------------------------------------------------
+# v2.2.0 — TRAP ÚNICO DE SAÍDA: havia TRÊS traps EXIT (rm da cópia de trabalho,
+# rm da rede e cleanup_on_fail) que se SOBRESCREVEM entre si — em bash só o
+# último trap fica ativo, e a cópia de trabalho vazava em qualquer saída.
+# Um único handler gerencia tudo, em qualquer caminho de saída.
+# ------------------------------------------------------------------------------
+WORK_COPY=""
+NET_NAME=""
+COPY_SHA=""
+COPY_SHA_OK="0"
+LOG_FILE=""
+
+on_exit() {
+    rc=$?
+    # 1. cópia de trabalho: removida SEMPRE (o ORIGINAL nunca é tocado)
+    if [ -n "${WORK_COPY}" ] && [ -f "${WORK_COPY}" ]; then
+        rm -f "${WORK_COPY}" 2>/dev/null || true
+    fi
+    # 2. rede isolada: removida se o contêiner não estiver vivo
+    #    (o passo 03 precisa da rede enquanto o contêiner existir)
+    if [ -n "${NET_NAME}" ]; then
+        if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -Fxq "${CONTAINER}"; then
+            docker network rm "${NET_NAME}" >/dev/null 2>&1 || true
+        fi
+    fi
+    # 3. relato de falha (exceto saída limpa)
+    if [ "${rc}" -ne 0 ]; then
+        printf '\n[FALHA] %s terminou com código %s — a restauração NÃO foi validada.\n' "${SCRIPT_NAME}" "${rc}" >&2
+        if [ -n "${LOG_FILE}" ]; then
+            printf 'Log: %s\n' "${LOG_FILE}" >&2
+        fi
+        if [ "${COPY_SHA_OK}" != "1" ]; then
+            printf 'A cópia de trabalho não foi validada (SHA-256) — nenhuma prova de restauração desta execução.\n' >&2
+        fi
+    fi
+    exit "${rc}"
+}
+trap on_exit EXIT
+
 require_cmd() {
     command -v "$1" >/dev/null 2>&1 || { printf 'ERRO: comando obrigatório ausente: %s\n' "$1" >&2; exit 69; }
 }
@@ -155,18 +216,23 @@ mkdir -p "${OUT_DIR}"
 chmod 700 "${OUT_DIR}" 2>/dev/null || true
 WORK_COPY="$(mktemp "${OUT_DIR}/.restore-copy-${STAMP}-XXXXXX.sql.gz")"
 COPY_SHA="$(sha256sum "${BACKUP_ABS}" | awk '{print $1}')"
-trap 'rm -f "${WORK_COPY}" 2>/dev/null || true' EXIT
 printf 'Copiando backup para cópia de trabalho (o ORIGINAL não é tocado)...\n'
 gzip -c -d "${BACKUP_ABS}" | gzip -c > "${WORK_COPY}" || { printf 'ERRO: falha ao criar cópia de trabalho — o ORIGINAL não foi alterado.\n' >&2; exit 71; }
 COPY_SHA2="$(sha256sum "${BACKUP_ABS}" | awk '{print $1}')"
 [ "${COPY_SHA}" = "${COPY_SHA2}" ] || { printf 'ERRO: SHA-256 do ORIGINAL mudou durante a cópia (%s -> %s) — abortando.\n' "${COPY_SHA}" "${COPY_SHA2}" >&2; exit 71; }
 gzip -t "${WORK_COPY}" || { printf 'ERRO: cópia de trabalho falhou em gzip -t — abortando (o ORIGINAL não foi alterado).\n' >&2; exit 71; }
+# v2.2.0: a cópia de trabalho deve ser BYTE-IDÊNTICA ao ORIGINAL — divergência
+# de SHA-256 é FALHA FATAL (antes era apenas aviso e o restore seguia com uma
+# cópia corrompida, invalidando toda a auditoria).
 COPY_FINAL_SHA="$(sha256sum "${WORK_COPY}" | awk '{print $1}')"
 if [ "${COPY_FINAL_SHA}" != "${COPY_SHA}" ]; then
-    printf 'AVISO: SHA-256 da cópia difere do original (%s vs %s) — seguindo com a cópia (gzip -t OK), mas anote.\n' "${COPY_FINAL_SHA}" "${COPY_SHA}" >&2
+    printf 'ERRO FATAL: SHA-256 da cópia de trabalho diverge do ORIGINAL (%s vs %s) — cópia NÃO é byte-idêntica; abortando (o ORIGINAL não foi alterado).\n' "${COPY_FINAL_SHA}" "${COPY_SHA}" >&2
+    rm -f "${WORK_COPY}" 2>/dev/null || true
+    exit 71
 fi
+COPY_SHA_OK="1"
 BACKUP_FILE="${WORK_COPY}"
-printf 'Cópia de trabalho: %s\n' "${WORK_COPY}"
+printf 'Cópia de trabalho: %s (byte-idêntica ao ORIGINAL)\n' "${WORK_COPY}"
 printf 'SHA-256 original: %s (inalterado)\n\n' "${COPY_SHA}"
 # v2.1.0: o log da restauração leva o RUN_ID (quando informado) no nome —
 # nenhum artefato desta execução colide com, ou é confundido por, outra execução.
@@ -209,8 +275,7 @@ if ! docker network create --internal "${NET_NAME}" >/dev/null 2>&1; then
     printf 'ERRO: não foi possível criar a rede interna isolada %s — abortando (o restore EXIGE rede sem saída; fix 11).\n' "${NET_NAME}" >&2
     exit 72
 fi
-# Garantia: se o contêiner não subir, a rede órfã é removida no EXIT.
-trap 'docker network rm "${NET_NAME}" >/dev/null 2>&1 || true' EXIT
+# (limpeza da rede é responsabilidade do trap ÚNICO on_exit)
 
 docker_run() {
     docker run -d \
@@ -224,15 +289,6 @@ docker_run() {
 
 printf '\n[1/6] Criando contêiner novo "%s"...\n' "${CONTAINER}"
 docker_run > /dev/null
-
-cleanup_on_fail() {
-    rc=$?
-    printf '\n[FALHA] Restauração não concluída (código %s).\n' "${rc}" >&2
-    printf 'O contêiner "%s" foi mantido para inspeção (nada foi removido).\n' "${CONTAINER}" >&2
-    printf 'Log: %s\n' "${LOG_FILE}" >&2
-    exit "${rc}"
-}
-trap cleanup_on_fail EXIT
 
 printf '[2/6] Aguardando PostgreSQL aceitar conexões (até 120s)...\n'
 pg_ready() {
@@ -269,19 +325,27 @@ END
 \$\$;
 SQL
 
-# Donos adicionais detectados no passo 01 (lista separada por espaço)
+# Donos adicionais detectados no passo 01 (lista separada por espaço).
+# v2.2.0: a versão anterior era uma chamada INTERATIVA quebrada — `docker exec`
+# sem -i com heredoc por stdin (o SQL nunca chegava ao psql) e :'role_name'
+# dentro de dollar-quoting (o psql não interpola variáveis dentro de $$…$$).
+# Agora é -c com o nome validado como identificador [a-z_][a-z0-9_]* (o mesmo
+# padrão que o 01 extrai do dump) e interpolado no bash via %I no SQL.
 for ROLE_NAME in ${OWNERS_EXTRA}; do
+    case "${ROLE_NAME}" in
+        [a-zA-Z_][a-zA-Z0-9_]*) ;;
+        *) printf 'ERRO: nome de papel inválido em SUPABASE_RESTORE_OWNERS: %s — abortando.\n' "${ROLE_NAME}" >&2; exit 64 ;;
+    esac
     printf '      criando papel dono (se ausente): %s\n' "${ROLE_NAME}"
-    docker exec "${CONTAINER}" psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=0 \
-        -v role_name="${ROLE_NAME}" <<'SQL'
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role_name') THEN
-    EXECUTE format('CREATE ROLE %I LOGIN', :'role_name');
-  END IF;
-END
-$$;
-SQL
+    if ! docker exec "${CONTAINER}" psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=0 \
+        -c "DO \$\$ BEGIN
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${ROLE_NAME}') THEN
+                EXECUTE format('CREATE ROLE %I LOGIN', '${ROLE_NAME}');
+              END IF;
+            END \$\$;"; then
+        printf 'ERRO: falha ao criar papel dono %s — veja o log.\n' "${ROLE_NAME}" >&2
+        exit 71
+    fi
 done
 
 # Extensões frequentemente exigidas por dumps Supabase (idempotente; pg_net é a
@@ -305,9 +369,10 @@ printf '[5/6] Restaurando como supabase_admin (ON_ERROR_STOP=0 — registra TODO
 # a seguir (CREATE EXTENSION pg_net → aviso no log).
 # TODAS as conexões são internas ao contêiner (-h 127.0.0.1). Nenhuma conexão
 # sai da máquina local; nenhuma credencial aparece no log.
-# shellcheck disable=SC2016
-docker exec "${CONTAINER}" bash -c 'echo "127.0.0.1:5432:*:supabase_admin:$SUPABASE_RESTORE_PG_PASSWORD" > /tmp/.pgpass-restore && chmod 600 /tmp/.pgpass-restore' \
-    2>/dev/null || true
+# v2.2.0 (código morto removido): antes havia AQUI um .pgpass gravado via echo
+# com $SUPABASE_RESTORE_PG_PASSWORD — variável que NÃO existe dentro do
+# contêiner (gerava linha "127.0.0.1:5432:*:supabase_admin:" vazia) e era
+# sobrescrito logo em seguida. O .pgpass válido é gravado UMA VEZ, via stdin.
 # A senha não pode entrar por variável visível em docker inspect: gravamos o
 # .pgpass via stdin (sem eco no log) e removemos ao final.
 docker exec -i "${CONTAINER}" bash -c 'cat > /tmp/.pgpass-restore && chmod 600 /tmp/.pgpass-restore' <<PGPASS
@@ -382,6 +447,11 @@ if [ -n "${RES_FILE}" ]; then
         printf 'ERROS_TOTAL=%s\n' "${ERROS_TOTAL}"
         printf 'ERROS_AMBIENTAIS=%s\n' "${ERROS_AMB}"
         printf 'ERROS_NAO_CLASSIFICADAS=%s\n' "${ERROS_NCL}"
+        # v2.2.0: prova de que a cópia de trabalho restaurada é byte-idêntica ao
+        # ORIGINAL (SHA-256 conferido). O 05 EXIGE COPY_SHA_OK=1 — ausência ou
+        # outro valor força NÃO COMPROVADO.
+        printf 'COPY_SHA_OK=%s\n' "${COPY_SHA_OK}"
+        printf 'COPY_SHA=%s\n' "${COPY_SHA}"
     } > "${RES_FILE}"
     chmod 600 "${RES_FILE}" 2>/dev/null || true
     printf '      resumo classificado gravado em: %s\n' "${RES_FILE}"
@@ -391,22 +461,12 @@ fi
 docker exec "${CONTAINER}" rm -f /tmp/.pgpass-restore >/dev/null 2>&1 || true
 # NOTA: /tmp/backup.sql.gz é mantido dentro do contêiner para o passo 03 poder
 # comparar "exigido pelo dump" vs "instalado", se necessário.
-# fix 11: higiene — a rede isolada criada no início é removida se não houver
-# contêiner vivo; se o contêiner existe, a rede é mantida para o passo 03.
-cleanup_network() {
-    if docker ps --format '{{.Names}}' | grep -Fxq "${CONTAINER}"; then
-        printf 'Contêiner %s preservado para o passo 03 (rede %s mantida enquanto ele viver).\n' "${CONTAINER}" "${NET_NAME}"
-    else
-        docker network rm "${NET_NAME}" >/dev/null 2>&1 || true
-        printf 'Rede isolada %s removida (contêiner não existe mais).\n' "${NET_NAME}"
-    fi
-}
-cleanup_network
-
-trap - EXIT
-# fix 11: rede órfã removida — mas SOMENTE se o contêiner não existe mais
-# (o passo 03 precisa da rede para alcançar o banco restaurado pelo host).
-if ! docker ps --format '{{.Names}}' | grep -Fxq "${CONTAINER}"; then
+# fix 11/v2.2.0: higiene da rede isolada é responsabilidade do trap ÚNICO
+# on_exit (remove se o contêiner não estiver vivo; mantém para o passo 03 se estiver).
+if docker ps --format '{{.Names}}' | grep -Fxq "${CONTAINER}"; then
+    printf 'Contêiner %s preservado para o passo 03 (rede %s mantida enquanto ele viver).\n' "${CONTAINER}" "${NET_NAME}"
+else
+    printf 'Rede isolada %s removida (contêiner não existe mais).\n' "${NET_NAME}"
     docker network rm "${NET_NAME}" >/dev/null 2>&1 || true
 fi
 

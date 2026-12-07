@@ -2,7 +2,11 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 3
 # Script: docs/vps/restore-validacao/03-validar-restauracao.sh
-# Versão: v2.0.0
+# Versão: v2.1.0
+# v2.1.0 (0.0.718): as DUAS chamadas printf com formato iniciado por hífen
+# corrigidas (printf -- antes de '--- Lista de funções...' e '--- Tabelas com
+# RLS...') — o mesmo defeito que matou o 01 na execução real de 07/12/2026
+# ("printf: --: invalid option").
 #
 # FINALIDADE: validar o banco recém-restaurado no contêiner do PASSO 02
 # (default: dpsjur-restore-final) e gravar log + resumo em ARQUIVO.
@@ -51,7 +55,7 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="03-validar-restauracao.sh"
-readonly SCRIPT_VERSION="v2.0.0"
+readonly SCRIPT_VERSION="v2.1.0"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly PG_USER="supabase_admin"
 readonly PG_DB="postgres"
@@ -322,7 +326,7 @@ ORDER BY n.nspname;
 SQL
     printf 'TOTAL de funções: %s\n' "$(psql_dest "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE ${SQL_EXCLUDE_SCHEMA};")"
     printf '\n'
-    printf '--- Lista de funções (schema.função) ---------------------------------\n'
+    printf -- '--- Lista de funções (schema.função) ---------------------------------\n'
     psql_dest_multiline <<SQL
 SELECT n.nspname || '.' || p.proname
 FROM pg_proc p
@@ -342,7 +346,7 @@ ORDER BY schemaname, tablename, policyname;
 SQL
     printf 'TOTAL de políticas: %s\n' "$(psql_dest 'SELECT count(*) FROM pg_policies;')"
     printf '\n'
-    printf '--- Tabelas com RLS HABILITADO (relrowsecurity) ----------------------\n'
+    printf -- '--- Tabelas com RLS HABILITADO (relrowsecurity) ----------------------\n'
     psql_dest_multiline <<SQL
 SELECT n.nspname || '.' || c.relname || ' | forçado=' || c.relforcerowsecurity::text
 FROM pg_class c

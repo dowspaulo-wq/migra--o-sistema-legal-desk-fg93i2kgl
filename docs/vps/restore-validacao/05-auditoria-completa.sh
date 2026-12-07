@@ -69,10 +69,19 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="05-auditoria-completa.sh"
+# v2.2.0 (0.0.718 — retomada sem nova transferência da VPS):
+#   --backup-local ARQ — usa um backup JÁ baixado e validado (06 anterior) do
+#   diretório privado do usuário: valida gzip -t + SHA-256 contra o .sha256 de
+#   lado (obrigatório), EXIGE que o arquivo esteja no diretório privado (fora de
+#   qualquer repositório Git) e segue o fluxo normal a partir do passo 01 —
+#   nenhum acesso SSH/SCP (nenhuma etapa toca a VPS).
+#   veredito — o resumo do 02 agora inclui COPY_SHA_OK (cópia de trabalho
+#   byte-idêntica ao ORIGINAL): COPY_SHA_OK ausente ou != 1 força NÃO COMPROVADO
+#   (antes uma divergência de SHA era só aviso e o veredito podia sair positivo).
 # v2.1.1: interface com o 01 corrigida — o 01 grava
 # diagnostico-backup-run-<RUN_ID>.txt (o 05 esperava o nome sem "run-", e
 # abortaria com "relatório ausente" mesmo com o 01 bem-sucedido).
-readonly SCRIPT_VERSION="v2.1.1"
+readonly SCRIPT_VERSION="v2.2.0"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly DEFAULT_VPS_HOST="root@2.25.181.69"
 
@@ -83,6 +92,7 @@ VPS_HOST="${DEFAULT_VPS_HOST}"
 BACKUP_FILE=""
 SKIP_01="0"
 SKIP_DOWNLOAD="0"
+BACKUP_LOCAL="0"
 
 # ------------------------------------------------------------------------------
 # RUN_ID — identificador EXCLUSIVO desta execução (timestamp + aleatório).
@@ -152,18 +162,21 @@ finish() {
 }
 
 usage() {
-    printf 'Uso: %s [--host USUARIO@HOST[:PORTA]] [--backup ARQUIVO] [--skip-01] [--skip-download]\n' "${SCRIPT_NAME}"
+    printf 'Uso: %s [--host USUARIO@HOST[:PORTA]] [--backup ARQUIVO] [--backup-local ARQUIVO] [--skip-01] [--skip-download]\n' "${SCRIPT_NAME}"
     printf '\nComando único local (WSL2). Códigos de saída: 0/10–16/70 (ver README).\n'
-    printf '  --host           destino SSH do 06 (default: %s)\n' "${DEFAULT_VPS_HOST}"
-    printf '  --backup         caminho de um backup JÁ baixado e validado (pula o 06)\n'
-    printf '  --skip-01        pula o diagnóstico da origem (NÃO recomendado)\n'
-    printf '  --skip-download  com --backup, não toca na VPS\n'
+    printf '  --host            destino SSH do 06 (default: %s)\n' "${DEFAULT_VPS_HOST}"
+    printf '  --backup          caminho de um backup JÁ baixado (pula o download; com --skip-download, não toca na VPS)\n'
+    printf '  --backup-local    RETOMADA: usa backup JÁ baixado e validado do diretório privado (pula o 06;\n'
+    printf '                    nenhum acesso SSH; exige .sha256 de lado e arquivo fora de repositório Git)\n'
+    printf '  --skip-01         pula o diagnóstico da origem (NÃO recomendado)\n'
+    printf '  --skip-download   com --backup, não toca na VPS\n'
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --host)          shift; VPS_HOST="${1:?--host requer um destino}" ;;
         --backup)        shift; BACKUP_FILE="${1:?--backup requer um arquivo}"; SKIP_DOWNLOAD="1" ;;
+        --backup-local)  shift; BACKUP_FILE="${1:?--backup-local requer um arquivo}"; SKIP_DOWNLOAD="1"; BACKUP_LOCAL="1" ;;
         --skip-01)       SKIP_01="1" ;;
         --skip-download) SKIP_DOWNLOAD="1" ;;
         --help|-h)       usage; exit 0 ;;
@@ -173,8 +186,8 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "${SKIP_DOWNLOAD}" = "1" ] && [ -z "${BACKUP_FILE}" ]; then
-    printf 'ERRO: --skip-download requer --backup ARQUIVO.\n' >&2
-    finish 10 "NÃO COMPROVADO" "uso incorreto: --skip-download sem --backup"
+    printf 'ERRO: --skip-download requer --backup ARQUIVO (ou use --backup-local ARQUIVO para retomada).\n' >&2
+    finish 10 "NÃO COMPROVADO" "uso incorreto: --skip-download sem --backup/--backup-local"
 fi
 
 # ------------------------------------------------------------------------------
