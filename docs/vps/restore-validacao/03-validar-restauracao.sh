@@ -2,7 +2,7 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 3
 # Script: docs/vps/restore-validacao/03-validar-restauracao.sh
-# Versão: v1.1.0
+# Versão: v2.0.0
 #
 # FINALIDADE: validar o banco recém-restaurado no contêiner do PASSO 02
 # (default: dpsjur-restore-final) e gravar log + resumo em ARQUIVO.
@@ -25,11 +25,10 @@
 #   - papéis/roles presentes (pg_roles, com flags superuser/login);
 #   - colunas por tabela (information_schema.columns) e concessões de
 #     permissões (information_schema.role_table_grants) do destino;
-#   - COMPARAÇÃO de COLUNAS e GRANT com o passo 01 (seções máquina
-#     --- COLUNAS-DUMP --- e --- GRANTS-DUMP --- do diagnóstico).
-#   - COMPARAÇÃO com o diagnóstico do passo 01 (--diagnostico): tabelas com
-#     dados no dump (seção COPY) e extensões exigidas (CREATE EXTENSION)
-#     que estejam AUSENTES no destino.
+#   - COMPARAÇÃO ORIGEM×DESTINO (fix 10 — comparação de fato, não inventário):
+#     colunas, funções, permissões/GRANTs, RLS e sequências extraídas do DUMP
+#     (passo 01) confrontadas com o banco restaurado (destino). Toda diferença
+#     vira linha AUSENTE NO DESTINO / NÃO EXTRAÍDA DO DUMP no relatório.
 #
 # CONEXÃO: docker exec DENTRO do próprio contêiner (psql -U supabase_admin).
 # Primeiro tenta socket local (sem senha); se falhar, usa TCP 127.0.0.1 com
@@ -52,7 +51,7 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="03-validar-restauracao.sh"
-readonly SCRIPT_VERSION="v1.2.0"
+readonly SCRIPT_VERSION="v2.0.0"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly PG_USER="supabase_admin"
 readonly PG_DB="postgres"
@@ -105,7 +104,10 @@ mkdir -p "${OUT_DIR}"
 
 STAMP="$(date +%Y-%m-%d_%H%M%S)"
 REPORT="${OUT_DIR}/validacao-restauracao-${CONTAINER}-${STAMP}.txt"
+REPORT_DIF="${OUT_DIR}/diferencas-comparacao-${CONTAINER}-${STAMP}.txt"
 TLIST="${OUT_DIR}/.tabelas-${CONTAINER}-${STAMP}.tmp"
+mkdir -p "${OUT_DIR}"
+chmod 700 "${OUT_DIR}" 2>/dev/null || true
 
 # ------------------------------------------------------------------------------
 # Pré-requisitos
@@ -181,6 +183,10 @@ psql_dest_multiline() {
 # Coleta — TODO acesso abaixo é SELECT/catálogo (somente leitura).
 # ------------------------------------------------------------------------------
 
+# fix 10 — Comparação ORIGEM×DESTINO roda DEPOIS do relatório (seção
+# "Comparação ORIGEM × DESTINO" mais abaixo), sobre ARQUIVOS SEPARADOS —
+# nunca contra o próprio relatório.
+
 # Falha de conexão no meio da coleta deve abortar com código claro (70).
 guard_rc() {
     rc=$?
@@ -196,6 +202,9 @@ TABELAS_MISSING=0
 COLUNAS_MISSING=0
 GRANTS_MISSING=0
 EXT_MISSING=0
+FUNCOES_MISSING=0
+RLS_MISSING=0
+SEQUENCIAS_MISSING=0
 
 ORIGEM_DUMP=""
 if [ -n "${DIAGNOSTICO}" ]; then
@@ -397,59 +406,12 @@ SQL
         printf -- '--- FIM-COLUNAS-DESTINO ---\n'
         printf '\n'
 
-        # Permissões: destino (role_table_grants) — nomes de objetos/papéis apenas.
-        printf -- '--- Permissões no destino (information_schema.role_table_grants) ----\n'
-        printf 'TOTAL de concessões no destino: %s\n' \
-            "$(psql_dest "SELECT count(*) FROM information_schema.role_table_grants WHERE ${SQL_EXCLUDE_TABLESCHEMA//schemaname/table_schema};")"
-        printf '\n--- GRANTS-DESTINO ---\n'
-        psql_dest_multiline <<SQL
-SELECT table_schema || '.' || table_name || ' | ' || grantee
-FROM information_schema.role_table_grants
-WHERE ${SQL_EXCLUDE_TABLESCHEMA//schemaname/table_schema}
-ORDER BY table_schema, table_name, grantee;
-SQL
-        printf -- '--- FIM-GRANTS-DESTINO ---\n'
-        printf '\n'
-
         # Extensões exigidas pelo dump (linhas CREATE EXTENSION do relatório do 01)
         # conferidas contra pg_extension do destino.
         printf -- '--- Extensões exigidas pelo dump vs instaladas -----------------------\n'
         DUMP_EXTENSIONS="$(grep -hE '^CREATE EXTENSION' "${DIAGNOSTICO}" \
             | sed -E 's/^CREATE EXTENSION (IF NOT EXISTS )?[\"'"'"']?//; s/[\"'"'"'].*$//; s/;.*$//' \
             | awk '{print $1}' | sort -u || true)"
-        # Comparações COLUNAS-DUMP × COLUNAS-DESTINO e GRANTS-DUMP × GRANTS-DESTINO
-        # (seções máquina escritas pelo 01 e por este próprio relatório).
-        if [ -f "${REPORT}" ]; then
-            printf -- '--- Comparação de COLUNAS (dump × destino) ---------------------------\n'
-            # awk: extrai "schema.tabela.coluna" das duas seções máquina e emite
-            # "X|Y" para linhas únicas (dump) e "Y|X" para o destino; depois conta
-            # por lado. awk mantém em memória; nenhum dado de linha é lido.
-            awk '
-                /^--- COLUNAS-DUMP ---/   { s="dump";    next }
-                /^--- COLUNAS-DESTINO ---/{ s="dest";   next }
-                /^--- FIM-COLUNAS-/       { s="";       next }
-                s == "dump" && /^[A-Za-z_]/ { seen[$0] = seen[$0] "d" }
-                s == "dest" && /^[A-Za-z_]/ { seen[$0] = seen[$0] "b" }
-                END {
-                    md=0; mb=0
-                    for (k in seen) {
-                        if (index(seen[k], "d") && !index(seen[k], "b")) { print "AUSENTE NO DESTINO (coluna): " k; md++ }
-                        else if (index(seen[k], "b") && !index(seen[k], "d")) { mb++ }
-                    }
-                    printf "colunas do dump ausentes no destino: %s\n", md
-                    printf "colunas só no destino (esperado: schemas internos do Supabase): %s\n", mb
-                    exit (md > 0 ? 1 : 0)
-                }
-            ' "${REPORT}" | tee "${OUT_DIR}/.colunas-cmp-${STAMP}.tmp" || true
-            if [ -s "${OUT_DIR}/.colunas-cmp-${STAMP}.tmp" ] && grep -q 'AUSENTE NO DESTINO' "${OUT_DIR}/.colunas-cmp-${STAMP}.tmp"; then
-                COLUNAS_MISSING=1
-            else
-                COLUNAS_MISSING=0
-            fi
-            printf '\n'
-        fi
-        # (GRANTS-DUMP × GRANTS-DESTINO é comparado mais abaixo, após ambas as seções existirem.)
-
         if [ -z "${DUMP_EXTENSIONS}" ]; then
             printf '(nenhuma extensão listada no diagnóstico)\n'
         else
@@ -476,38 +438,10 @@ EOF
             printf '>> Supabase que o dump não recria. O que importa é a lista AUSENTE acima.\n'
         fi
 
-        # GRANTS: comparação dump × destino (seções máquina --- GRANTS-DUMP --- e
-        # --- GRANTS-DESTINO ---, ambas já presentes em REPORT neste ponto).
-        printf -- '--- Comparação de PERMISSÕES (dump × destino) ------------------------\n'
-        awk '
-            /^--- GRANTS-DUMP ---/    { s="dump";  next }
-            /^--- GRANTS-DESTINO ---/ { s="dest";  next }
-            /^--- FIM-GRANTS-/        { s="";      next }
-            s == "dump"  && /\|/ { seen[$0] = seen[$0] "d" }
-            s == "dest"  && /\|/ { seen[$0] = seen[$0] "b" }
-            END {
-                mg=0
-                for (k in seen) {
-                    if (index(seen[k], "d") && !index(seen[k], "b")) { print "AUSENTE NO DESTINO (permissão): " k; mg++ }
-                }
-                printf "concessões do dump ausentes no destino: %s\n", mg
-                exit (mg > 0 ? 1 : 0)
-            }
-        ' "${REPORT}" | tee "${OUT_DIR}/.grants-cmp-${STAMP}.tmp" || true
-        if [ -s "${OUT_DIR}/.grants-cmp-${STAMP}.tmp" ] && grep -q 'AUSENTE NO DESTINO' "${OUT_DIR}/.grants-cmp-${STAMP}.tmp"; then
-            GRANTS_MISSING=1
-        else
-            GRANTS_MISSING=0
-        fi
-        printf '\n'
         printf '>> Nota: GRANT no dump refere-se a papéis que podem não existir no destino\n'
         printf '>> (o 02 cria os donos; outros papéis citados podem falhar no restore e\n'
-        printf '>> a concessão correspondente desaparecer). Cada linha AUSENTE acima\n'
-        printf '>> precisa de explicação antes de qualquer veredito positivo.\n'
-        printf '\n'
-    else
-        printf -- '--- Comparação com o diagnóstico do passo 01 -------------------------\n'
-        printf 'PULADA: nenhum arquivo de diagnóstico informado (--diagnostico).\n'
+        printf '>> a concessão correspondente desaparecer). As diferenças de permissões\n'
+        printf '>> são comparadas no fim do fluxo (seção "Comparação ORIGEM × DESTINO").\n'
     fi
 
     printf '\n'
@@ -517,15 +451,112 @@ EOF
     printf '=================================================================\n'
 } > "${REPORT}"
 
+# fix 10 — comparações origem×destino (arquivos separados, nunca o próprio
+# relatório). Extrai as seções máquina do diagnóstico do 01 para ARQUIVOS
+# SEPARADOS, lê o catálogo do destino (somente leitura) para os mesmos
+# conjuntos, e confronta com comm — nada é comparado contra o próprio
+# relatório. Somente NOMES de objetos, nunca dados de linhas.
+CMP_DIR="$(mktemp -d "${OUT_DIR}/.cmp-${STAMP}-XXXXXX")"
+COMPARADO=0
+if [ -n "${DIAGNOSTICO}" ]; then
+    extract_dump_section() {
+        local SECTION="$1" FILE="$2"
+        awk -v s="-- ${SECTION} ---" -v e="-- FIM-${SECTION} ---" '
+            $0 == s { insec = 1; next }
+            $0 == e { insec = 0; next }
+            insec && $0 !~ /^---/ { print }
+        ' "${DIAGNOSTICO}" > "${FILE}"
+    }
+    extract_dump_section "COLUNAS-DUMP"    "${CMP_DIR}/dump-colunas.txt"
+    extract_dump_section "GRANTS-DUMP"     "${CMP_DIR}/dump-grants.txt"
+    extract_dump_section "FUNCOES-DUMP"    "${CMP_DIR}/dump-funcoes.txt"
+    extract_dump_section "RLS-DUMP"        "${CMP_DIR}/dump-rls.txt"
+    extract_dump_section "SEQUENCIAS-DUMP" "${CMP_DIR}/dump-sequencias.txt"
+    psql_dest_multiline > "${CMP_DIR}/dest-colunas.txt" <<SQL
+SELECT table_schema || '.' || table_name || '.' || column_name
+FROM information_schema.columns
+WHERE ${SQL_EXCLUDE_TABLESCHEMA//schemaname/table_schema}
+ORDER BY table_schema, table_name, column_name;
+SQL
+    psql_dest_multiline > "${CMP_DIR}/dest-grants.txt" <<SQL
+SELECT table_schema || '.' || table_name || ' | ' || grantee
+FROM information_schema.role_table_grants
+WHERE ${SQL_EXCLUDE_TABLESCHEMA//schemaname/table_schema}
+ORDER BY table_schema, table_name, grantee;
+SQL
+    psql_dest_multiline > "${CMP_DIR}/dest-funcoes.txt" <<SQL
+SELECT n.nspname || '.' || p.proname
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE ${SQL_EXCLUDE_SCHEMA}
+ORDER BY n.nspname, p.proname;
+SQL
+    psql_dest_multiline > "${CMP_DIR}/dest-rls.txt" <<SQL
+SELECT schemaname || '.' || tablename || ' | ' || policyname || ' | ' || cmd
+FROM pg_policies
+ORDER BY schemaname, tablename, policyname;
+SQL
+    psql_dest_multiline > "${CMP_DIR}/dest-sequencias.txt" <<SQL
+SELECT schemaname || '.' || sequencename
+FROM pg_sequences
+WHERE ${SQL_EXCLUDE_TABLESCHEMA}
+ORDER BY schemaname, sequencename;
+SQL
+    printf '\n--- Comparação ORIGEM (dump) × DESTINO (banco restaurado) -------------\n'
+    compare_pair() {
+        local FILE_DUMP="$1" FILE_DEST="$2" ROTALO="$3" COUNTER_VAR="$4"
+        if [ ! -s "${FILE_DUMP}" ]; then
+            printf '(%s: seção ausente/vazia no diagnóstico do 01 — sem o que comparar)\n' "${ROTALO}"
+            return 0
+        fi
+        local MISS ONLYDEST
+        MISS="$(comm -23 <(sort -u "${FILE_DUMP}") <(sort -u "${FILE_DEST}") | wc -l | tr -d ' ')"
+        ONLYDEST="$(comm -13 <(sort -u "${FILE_DUMP}") <(sort -u "${FILE_DEST}") | wc -l | tr -d ' ')"
+        printf '%s — objetos do dump ausentes no destino: %s | só no destino: %s\n' \
+            "${ROTALO}" "${MISS}" "${ONLYDEST}"
+        if [ "${MISS}" -gt 0 ]; then
+            printf '  AUSENTE NO DESTINO (%s): %s objeto(s) — lista (primeiras 20) em %s\n' \
+                "${ROTALO}" "${MISS}" "${REPORT_DIF}"
+            comm -23 <(sort -u "${FILE_DUMP}") <(sort -u "${FILE_DEST}") | head -20 \
+                | sed "s/^/  AUSENTE NO DESTINO (${ROTALO}): /" >> "${REPORT_DIF}"
+            local -n COUNTER_REF="${COUNTER_VAR}"
+            COUNTER_REF=$((COUNTER_REF + MISS))
+        fi
+    }
+    : > "${REPORT_DIF}"
+    compare_pair "${CMP_DIR}/dump-colunas.txt"    "${CMP_DIR}/dest-colunas.txt"    "COLUNAS"    COLUNAS_MISSING
+    compare_pair "${CMP_DIR}/dump-grants.txt"     "${CMP_DIR}/dest-grants.txt"     "GRANTS"     GRANTS_MISSING
+    compare_pair "${CMP_DIR}/dump-funcoes.txt"    "${CMP_DIR}/dest-funcoes.txt"    "FUNÇÕES"    FUNCOES_MISSING
+    compare_pair "${CMP_DIR}/dump-rls.txt"        "${CMP_DIR}/dest-rls.txt"        "RLS"        RLS_MISSING
+    compare_pair "${CMP_DIR}/dump-sequencias.txt" "${CMP_DIR}/dest-sequencias.txt" "SEQUÊNCIAS" SEQUENCIAS_MISSING
+    printf '\n'
+    printf '>> Nota: o destino inclui objetos dos schemas internos do Supabase que o\n'
+    printf '>> dump não recria ("só no destino") — esperado. O que exige explicação é\n'
+    printf '>> toda linha AUSENTE NO DESTINO (ver %s).\n' "${REPORT_DIF}"
+    printf '\n'
+    COMPARADO=1
+else
+    printf '\n--- Comparação ORIGEM × DESTINO ---------------------------------------\n'
+    printf 'PULADA: nenhum diagnóstico do 01 informado (--diagnostico).\n'
+    printf 'SEM a comparação origem×destino o veredito NÃO pode ser RECUPERÁVEL.\n'
+fi
+printf '\n'
+
 trap - EXIT
+rm -rf "${CMP_DIR}"
 
 # Higiene: arquivo temporário de tabelas e .pgpass de validação dentro do contêiner
 rm -f "${TLIST}"
 if [ "${CONN_MODE}" = "tcp" ]; then
     docker exec "${CONTAINER}" rm -f /tmp/.pgpass-validacao >/dev/null 2>&1 || true
 fi
+chmod 600 "${REPORT_DIF}" 2>/dev/null || true
 
 printf '\nRelatório gravado em: %s\n' "${REPORT}"
+if [ -s "${REPORT_DIF}" ]; then
+    printf 'Diferenças de comparação (só nomes de objetos) em: %s\n' "${REPORT_DIF}"
+fi
+chmod 600 "${REPORT}" "${REPORT_DIF}" 2>/dev/null || true
 
 # ------------------------------------------------------------------------------
 # Resumo de incompletudes para o orquestrador (05) consumir via arquivo:
@@ -533,14 +564,22 @@ printf '\nRelatório gravado em: %s\n' "${REPORT}"
 # ------------------------------------------------------------------------------
 TABELAS_MISSING="${TABELAS_MISSING:-0}"
 EXT_MISSING="${EXT_MISSING:-0}"
+FUNCOES_MISSING="${FUNCOES_MISSING:-0}"
+RLS_MISSING="${RLS_MISSING:-0}"
+SEQUENCIAS_MISSING="${SEQUENCIAS_MISSING:-0}"
 rm -f "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
 printf 'TABELAS_MISSING=%s\n' "${TABELAS_MISSING}" > "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
 printf 'COLUNAS_MISSING=%s\n' "${COLUNAS_MISSING:-0}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
 printf 'GRANTS_MISSING=%s\n' "${GRANTS_MISSING:-0}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
 printf 'EXT_MISSING=%s\n' "${EXT_MISSING}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
-if [ "${TABELAS_MISSING}" -ne 0 ] || [ "${EXT_MISSING}" -ne 0 ] || [ "${COLUNAS_MISSING:-0}" -ne 0 ] || [ "${GRANTS_MISSING:-0}" -ne 0 ]; then
-    printf '\nAVISO: há INCOMPLETUDES (tabelas=%s colunas=%s permissões=%s extensões=%s).\n' \
-        "${TABELAS_MISSING}" "${COLUNAS_MISSING:-0}" "${GRANTS_MISSING:-0}" "${EXT_MISSING}"
+printf 'FUNCOES_MISSING=%s\n' "${FUNCOES_MISSING}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
+printf 'RLS_MISSING=%s\n' "${RLS_MISSING}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
+printf 'SEQUENCIAS_MISSING=%s\n' "${SEQUENCIAS_MISSING}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
+if [ "${TABELAS_MISSING}" -ne 0 ] || [ "${EXT_MISSING}" -ne 0 ] || [ "${COLUNAS_MISSING:-0}" -ne 0 ] || [ "${GRANTS_MISSING:-0}" -ne 0 ] \
+    || [ "${FUNCOES_MISSING}" -ne 0 ] || [ "${RLS_MISSING}" -ne 0 ] || [ "${SEQUENCIAS_MISSING}" -ne 0 ]; then
+    printf '\nAVISO: há INCOMPLETUDES (tabelas=%s colunas=%s permissões=%s extensões=%s funções=%s rls=%s sequências=%s).\n' \
+        "${TABELAS_MISSING}" "${COLUNAS_MISSING:-0}" "${GRANTS_MISSING:-0}" "${EXT_MISSING}" \
+        "${FUNCOES_MISSING}" "${RLS_MISSING}" "${SEQUENCIAS_MISSING}"
     printf 'Qualquer veredito positivo é PROIBIDO sem explicação registrada de cada linha AUSENTE.\n'
 fi
 

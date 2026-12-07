@@ -45,7 +45,7 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="02-restaurar-limpo.sh"
-readonly SCRIPT_VERSION="v1.1.0"
+readonly SCRIPT_VERSION="v2.0.0"
 readonly IMAGE="supabase/postgres:15.8.1.085"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly HOST_PORT="${SUPABASE_RESTORE_PORT:-15433}"
@@ -100,34 +100,33 @@ require_cmd docker
 require_cmd gzip
 
 # ------------------------------------------------------------------------------
-# Proteção 0 (NOVA): endpoint do Docker deve ser LOCAL (socket Unix). Barrar
-# DOCKER_HOST do ambiente e o contexto ativo do cli antes de criar contêiner.
-# Idêntica à guarda do 05 — o 02 também pode ser rodado isolado.
+# Proteção 0 (fix 8): endpoint do Docker deve estar na LISTA FIXA de endpoints
+# locais autorizados (lib-guardas.sh). Nada de tcp:// 127.0.0.1, ssh://, etc.
 # ------------------------------------------------------------------------------
-assert_docker_local() {
-    local EP="$1"
-    case "${EP}" in
-        ""|unix://*) return 0 ;;
-        tcp://*|ssh://*|http://*|https://*|npipe://*) return 1 ;;
-        *) return 1 ;;
-    esac
-}
-DOCKER_HOST_ENV="${DOCKER_HOST:-}"
-if [ -n "${DOCKER_HOST_ENV}" ]; then
-    assert_docker_local "${DOCKER_HOST_ENV}" || { printf 'ERRO: DOCKER_HOST do ambiente NÃO é um socket Unix local (%s).\nEste script só opera com Docker local no próprio WSL2 — abortando antes de criar qualquer contêiner.\n' "${DOCKER_HOST_ENV}" >&2; exit 70; }
-fi
-DOCKER_EP_CTX="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
-if [ -n "${DOCKER_EP_CTX}" ]; then
-    assert_docker_local "${DOCKER_EP_CTX}" || { printf 'ERRO: o contexto ATIVO do Docker cli NÃO é um socket Unix local (%s).\nConfira com: docker context ls — abortando antes de criar qualquer contêiner.\n' "${DOCKER_EP_CTX}" >&2; exit 70; }
-fi
+# shellcheck disable=SC1091
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-guardas.sh"
+DOCKER_EP="$(docker_guard)"
+printf 'Guarda Docker: endpoint autorizado = %s\n' "${DOCKER_EP}"
 
 # ------------------------------------------------------------------------------
-# Proteção 0-b: nunca escrever no backup ORIGINAL — o restore usa uma CÓPIA.
+# Proteção 0-b: nunca escrever no backup ORIGINAL — o restore usa uma CÓPIA de
+# trabalho em ARQUIVO TEMPORÁRIO EXCLUSIVO (mktemp) publicado só após validação
+# (gzip -t + SHA-256 conferido) — fix 4. O arquivo fica no diretório privado
+# FORA do Git (fix 2): se o backup informado estiver dentro do repo, o log e a
+# cópia vão para ~/dpsjur-auditoria (nada sensível na árvore versionada).
 # ------------------------------------------------------------------------------
 BACKUP_ABS="$(cd "$(dirname "${BACKUP_FILE}")" && pwd)/$(basename "${BACKUP_FILE}")"
 STAMP="$(date +%Y-%m-%d_%H%M%S)"
-OUT_DIR="$(dirname "${BACKUP_ABS}")"
-WORK_COPY="${OUT_DIR}/.restore-copy-${STAMP}.sql.gz"
+if git -C "${BACKUP_ABS}" rev-parse --show-toplevel >/dev/null 2>&1 \
+    || (cd "$(dirname "${BACKUP_ABS}")" && git rev-parse --show-toplevel) >/dev/null 2>&1; then
+    PRIVATE_OUT="$(ensure_private_dir "${HOME}/dpsjur-auditoria")"
+    OUT_DIR="${PRIVATE_OUT}/logs"
+    mkdir -p "${OUT_DIR}"
+    printf 'AVISO: o backup informado está dentro do repositório Git — log e cópia de\ntrabalho irão para %s (nada sensível na árvore versionada).\n' "${OUT_DIR}" >&2
+else
+    OUT_DIR="$(dirname "${BACKUP_ABS}")"
+fi
+WORK_COPY="$(mktemp "${OUT_DIR}/.restore-copy-${STAMP}-XXXXXX.sql.gz")"
 COPY_SHA="$(sha256sum "${BACKUP_ABS}" | awk '{print $1}')"
 trap 'rm -f "${WORK_COPY}" 2>/dev/null || true' EXIT
 printf 'Copiando backup para cópia de trabalho (o ORIGINAL não é tocado)...\n'
@@ -168,11 +167,23 @@ fi
 # Proteção 2: nunca apontar para host externo/VPS. A porta fica vinculada a
 # 127.0.0.1 e TODAS as conexões psql são internas ao contêiner (-h 127.0.0.1).
 # ------------------------------------------------------------------------------
+# fix 11: rede interna ISOLADA (criada ANTES do contêiner; equivalente a
+# "docker network sem saída"), sem --network bridge: a porta fica vinculada
+# a 127.0.0.1 e TODAS as conexões psql são internas ao contêiner
+# (-h 127.0.0.1). O contêiner não precisa de internet para restaurar.
+NET_NAME="dpsjur-restore-net-${STAMP}"
+if ! docker network create --internal "${NET_NAME}" >/dev/null 2>&1; then
+    printf 'ERRO: não foi possível criar a rede interna isolada %s — abortando (o restore EXIGE rede sem saída; fix 11).\n' "${NET_NAME}" >&2
+    exit 72
+fi
+# Garantia: se o contêiner não subir, a rede órfã é removida no EXIT.
+trap 'docker network rm "${NET_NAME}" >/dev/null 2>&1 || true' EXIT
+
 docker_run() {
     docker run -d \
         --name "${CONTAINER}" \
+        --network "${NET_NAME}" \
         --publish "127.0.0.1:${HOST_PORT}:5432" \
-        --env "POSTGRES_PASSWORD=${PG_PASSWORD}" \
         --env "POSTGRES_USER=postgres" \
         --env "POSTGRES_DB=${PG_DB}" \
         "${IMAGE}"
@@ -244,7 +255,8 @@ done
 # que faltou na Tentativa 1). ON_ERROR_STOP=0: erro aqui não aborta — fica no log.
 docker exec -i "${CONTAINER}" psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=0 <<'SQL'
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
-CREATE EXTENSION IF NOT EXISTS pg_net;
+-- fix 11: pg_net NÃO é criado aqui — bloqueado explicitamente no restore
+-- (a rede do contêiner é isolada e o pg_net só faria conexões de saída).
 CREATE EXTENSION IF NOT EXISTS pgjwt;
 CREATE EXTENSION IF NOT EXISTS pgsodium;
 SQL
@@ -255,6 +267,9 @@ docker exec "${CONTAINER}" gzip -t /tmp/backup.sql.gz
 printf '      integridade gzip dentro do contêiner: OK.\n'
 
 printf '[5/6] Restaurando como supabase_admin (ON_ERROR_STOP=0 — registra TODOS os erros)...\n'
+# fix 11: o pg_net não é necessário no restore e é explicitamente bloqueado:
+# o preparo [3/6] NÃO cria pg_net; e o SQL do dump que o menciona é neutralizado
+# a seguir (CREATE EXTENSION pg_net → aviso no log).
 # TODAS as conexões são internas ao contêiner (-h 127.0.0.1). Nenhuma conexão
 # sai da máquina local; nenhuma credencial aparece no log.
 # shellcheck disable=SC2016
@@ -268,28 +283,56 @@ PGPASS
 
 # Restauração: psql -v ON_ERROR_STOP=0 (continua e registra todos os erros).
 # Saída completa em LOG_FILE; erros também resumidos ao final.
+# fix 11: CREATE EXTENSION ... pg_net no dump é neutralizado (aviso no log em
+# vez de tentativa de criação) — o contêiner não precisa de pg_net nem de rede.
 set +o errexit
 # O .sql.gz é DESCOMPRIMIDO pelo gunzip e o SQL alimentado ao psql pelo stdin
 # (sem -f sobre o .sql.gz). PSQL_RC captura o código do fim do pipeline (psql).
+# fix 11: toda linha do dump que menciona pg_net (CREATE EXTENSION, \i de
+# migração do pg_net, etc.) é neutralizada; sem isso o restore tentaria criar
+# a extensão e/ou disparar conexões de saída.
 docker exec "${CONTAINER}" bash -lc \
-  'gunzip -c /tmp/backup.sql.gz | PGPASSFILE=/tmp/.pgpass-restore psql -h 127.0.0.1 -p 5432 -U supabase_admin -d postgres -v ON_ERROR_STOP=0' \
+  'gunzip -c /tmp/backup.sql.gz \
+   | sed -E "s/^CREATE EXTENSION( IF NOT EXISTS)? pg_net.*/-- [pg_net bloqueado no restore — fix 11] &/" \
+   | sed -E "s/^\\\\i .*pg_net.*/-- [pg_net bloqueado no restore — fix 11] &/" \
+   | PGPASSFILE=/tmp/.pgpass-restore psql -h 127.0.0.1 -p 5432 -U supabase_admin -d postgres -v ON_ERROR_STOP=0' \
   > "${LOG_FILE}" 2>&1
 PSQL_RC=$?
 set -o errexit
+printf '      pg_net: bloqueado explicitamente no restore (fix 11).\n'
 
 printf '      psql terminou com código %s (com ON_ERROR_STOP=0, verifique os erros no log).\n' "${PSQL_RC}"
 
 printf '[6/6] Resumo de erros registrados:\n'
 ERROR_COUNT="$(grep -cE '^(psql:|ERRO|ERROR)' "${LOG_FILE}" || true)"
 printf '      linhas de erro no log: %s\n' "${ERROR_COUNT}"
-grep -E '^(psql:|ERRO|ERROR)' "${LOG_FILE}" | head -40 || true
+# fix 7: NÃO imprimir mensagens SQL brutas no resumo — o log completo fica em
+# LOG_FILE (no diretório privado) para inspeção humana; o resumo do console
+# leva só contagens e nomes de etapa.
+printf '      (mensagens de erro completas ficam só no log, sem eco no console)\n'
 
 # Remover .pgpass interno e o dump copiado (higiene; dump original no host intacto)
 docker exec "${CONTAINER}" rm -f /tmp/.pgpass-restore >/dev/null 2>&1 || true
 # NOTA: /tmp/backup.sql.gz é mantido dentro do contêiner para o passo 03 poder
 # comparar "exigido pelo dump" vs "instalado", se necessário.
+# fix 11: higiene — a rede isolada criada no início é removida se não houver
+# contêiner vivo; se o contêiner existe, a rede é mantida para o passo 03.
+cleanup_network() {
+    if docker ps --format '{{.Names}}' | grep -Fxq "${CONTAINER}"; then
+        printf 'Contêiner %s preservado para o passo 03 (rede %s mantida enquanto ele viver).\n' "${CONTAINER}" "${NET_NAME}"
+    else
+        docker network rm "${NET_NAME}" >/dev/null 2>&1 || true
+        printf 'Rede isolada %s removida (contêiner não existe mais).\n' "${NET_NAME}"
+    fi
+}
+cleanup_network
 
 trap - EXIT
+# fix 11: rede órfã removida — mas SOMENTE se o contêiner não existe mais
+# (o passo 03 precisa da rede para alcançar o banco restaurado pelo host).
+if ! docker ps --format '{{.Names}}' | grep -Fxq "${CONTAINER}"; then
+    docker network rm "${NET_NAME}" >/dev/null 2>&1 || true
+fi
 
 printf '\n=================================================================\n'
 printf 'RESTAURAÇÃO FINALIZADA (código psql: %s).\n' "${PSQL_RC}"
@@ -297,5 +340,7 @@ printf 'Contêiner      : %s (preservado para o passo 03)\n' "${CONTAINER}"
 printf 'Log completo   : %s\n' "${LOG_FILE}"
 printf 'Erros no log   : %s\n' "${ERROR_COUNT}"
 printf 'Próximo passo  : ./03-validar-restauracao.sh %s\n' "${CONTAINER}"
+printf 'Rede isolada   : %s (contêiner sem saída para a internet; fix 11)\n' "${NET_NAME}"
+printf 'pg_net         : bloqueado explicitamente no restore (fix 11)\n'
 printf '=================================================================\n'
 printf 'A restauração SÓ será "validada" após a execução real e o relatório do passo 03.\n'

@@ -2,11 +2,11 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 1
 # Script: docs/vps/restore-validacao/01-diagnostico-backup.sh
-# Versão: v1.1.0
-# v1.1.0: acrescenta extração de COLUNAS por tabela (das seções CREATE TABLE,
-# seção máquina --- COLUNAS-DUMP --- consumida pelo 05) e de PERMISSÕES
-# (GRANT ... ON TABLE, seção máquina --- GRANTS-DUMP ---). Exemplos sem caminho
-# de perfil Windows fixo (o diretório de trabalho é o ATUAL do usuário).
+# Versão: v2.0.0
+# v2.0.0 (fix 10): acrescenta extração de FUNÇÕES, políticas RLS e SEQUÊNCIAS
+# do dump (seções máquina --- FUNCOES-DUMP ---, --- RLS-DUMP --- e
+# --- SEQUENCIAS-DUMP ---), confrontadas com o destino pelo 03. v1.1.0 já
+# extraía COLUNAS (--- COLUNAS-DUMP ---) e PERMISSÕES (--- GRANTS-DUMP ---).
 #
 # FINALIDADE: diagnóstico do arquivo de backup .sql.gz SEM abrir banco e SEM
 # restaurar nada. O caminho do arquivo é recebido como $1.
@@ -43,7 +43,7 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="01-diagnostico-backup.sh"
-readonly SCRIPT_VERSION="v1.0.0"
+readonly SCRIPT_VERSION="v2.0.0"
 
 usage() {
     printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [--out DIRETORIO_DE_SAIDA]\n' "${SCRIPT_NAME}"
@@ -233,6 +233,45 @@ trap 'rm -f "${COL_TMP}" "${GRANT_TMP}"' EXIT
     printf '>> As concessões completas (com privilégios) ficam neste relatório apenas\n'
     printf '>> como contagens; a seção máquina acima lista SOMENTE tabela e papel —\n'
     printf '>> nenhum dado de linha ou credencial é extraído.\n'
+    printf '\n'
+
+    # -- funções extraídas do dump ---------------------------------------------------
+    # fix 10: seção máquina --- FUNCOES-DUMP --- (schema.função) confrontada com
+    # o destino pelo 03.
+    printf -- '--- FUNCOES-DUMP -----------------------------------------------------\n'
+    zcat "${BACKUP_ABS}" | grep -oE '^CREATE (OR REPLACE )?FUNCTION [A-Za-z_"][^ (]+' \
+        | sed -E 's/^CREATE (OR REPLACE )?FUNCTION //; s/"//g' | sort -u || true
+    printf '--- FIM-FUNCOES-DUMP ---\n'
+    printf '\n'
+
+    # -- RLS: políticas extraídas do dump --------------------------------------------
+    # fix 10: seção máquina --- RLS-DUMP --- (schema.tabela | política | comando)
+    # confrontada com o destino pelo 03.
+    printf -- '--- RLS-DUMP ---------------------------------------------------------\n'
+    zcat "${BACKUP_ABS}" | grep -E '^CREATE POLICY ' | awk '
+        {
+            # CREATE POLICY <nome> ON <tabela> [AS ...] [FOR <cmd>] ...
+            name = $3
+            t = ""
+            cmd = ""
+            for (i = 4; i <= NF; i++) {
+                if ($(i) == "ON" && i < NF) { t = $(i+1); continue }
+                if ($(i) == "FOR" && i < NF) { cmd = $(i+1); continue }
+            }
+            gsub(/"/, "", name); gsub(/"/, "", t)
+            if (t != "") print t " | " name " | " (cmd == "" ? "-" : cmd)
+        }
+    ' | sort -u || true
+    printf '--- FIM-RLS-DUMP ---\n'
+    printf '\n'
+
+    # -- sequências extraídas do dump ---------------------------------------------------
+    # fix 10: seção máquina --- SEQUENCIAS-DUMP --- (schema.sequência) confrontada
+    # com o destino pelo 03.
+    printf -- '--- SEQUENCIAS-DUMP --------------------------------------------------\n'
+    zcat "${BACKUP_ABS}" | grep -oE '^CREATE SEQUENCE [A-Za-z_"][^ ;]+' \
+        | sed -E 's/^CREATE SEQUENCE //; s/"//g' | sort -u || true
+    printf '--- FIM-SEQUENCIAS-DUMP ---\n'
     printf '\n'
 
     # -- COPY (tabelas com dados) -------------------------------------------------------
