@@ -2,7 +2,29 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 2
 # Script: docs/vps/restore-validacao/02-restaurar-limpo.sh
-# Versão: v2.5.0
+# Versão: v2.6.0
+# v2.6.0 (0.0.724 — FALHA REAL de 07/12/2026, exit 70: "Database is
+#   uninitialized and superuser password is not specified"):
+#   POSTGRES_PASSWORD ALEATÓRIA POR EXECUÇÃO — o docker run NÃO recebia
+#   POSTGRES_PASSWORD (a senha só existia na variável PG_PASSWORD do host) e o
+#   contêiner morria na inicialização. Agora a senha do laboratório é GERADA
+#   ALEATÓRIA a cada execução (hex, nunca fixa, nunca
+#   trust/POSTGRES_HOST_AUTH_METHOD — proibidos em TODOS os caminhos), entregue
+#   ao contêiner via --env-file e persistida SÓ em CRED_FILE privado (0600,
+#   fora do Git), cujo CAMINHO vai ao result-file: o 05 lê e repassa ao 03
+#   (--cred-file). TODAS as etapas autenticam com a MESMA credencial (psql de
+#   preparo, papéis, extensões, restore e validação do 03) e, após o restore, a
+#   senha do supabase_admin é REAFIRMADA (ALTER ROLE) — um ALTER ROLE ...
+#   PASSWORD vindo do dump não pode invalidar a credencial do laboratório.
+#   NOMES EXCLUSIVOS POR EXECUÇÃO — contêiner e rede levam o sufixo da execução
+#   (default dpsjur-restore-final-run-<RUN_ID>; rede dpsjur-restore-net-run-<ID>):
+#   colisão com um dpsjur-restore-final de tentativa anterior fica impossível e
+#   contêineres/backups/relatórios existentes são PRESERVADOS (se o nome alvo já
+#   existir, o 02 continua abortando — exit 73 — sem reutilizar nem remover).
+#   MORTE DO CONTÊINER DETECTADA NA HORA — cada iteração da espera confere
+#   docker inspect (status exited/dead): se o contêiner morreu durante a
+#   inicialização, o 02 aborta IMEDIATAMENTE com código PRÓPRIO (exit 75) e
+#   grava o docker logs em log privado (0600) — sem esperar os 120s inteiros.
 # v2.3.0 (0.0.720 — correção da FALHA REAL de 07/12/2026, exit 71):
 #   CÓPIA BINÁRIA DIRETA — a cópia de trabalho era criada com
 #   `gzip -c -d ORIGINAL | gzip -c > CÓPIA` e depois EXIGIDA byte-idêntica
@@ -36,6 +58,8 @@
 # (gunzip | psql, sem -f sobre o .sql.gz) e os heredocs de psql usam docker exec -i.
 # v1.1.0: guarda de endpoint Docker local (DOCKER_HOST + contexto ativo) e o
 # restore usa uma CÓPIA de trabalho — o backup ORIGINAL nunca é escrito.
+# SCRIPT_DIR é resolvido após o parse; usados só por mensagens/defaults.
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #
 # FINALIDADE: criar um contêiner NOVO e LIMPO a partir da imagem
 # supabase/postgres:15.8.1.085, preparar papéis/extensões e restaurar o dump
@@ -44,12 +68,15 @@
 # desta validação é justamente a LISTA COMPLETA de erros, não parar no primeiro).
 #
 # Uso:
-#   ./02-restaurar-limpo.sh CAMINHO_DO_BACKUP.sql.gz [NOME_DO_CONTAINER]  # default: dpsjur-restore-final
-#   (caminho RELATIVO ou absoluto do WSL2 do usuário — SEM caminho fixo de perfil Windows)
+#   ./02-restaurar-limpo.sh CAMINHO_DO_BACKUP.sql.gz [NOME_DO_CONTAINER]
+#   (default: dpsjur-restore-final-run-<RUN_ID> quando --run-id é informado —
+#   nomes exclusivos por execução; caminho RELATIVO ou absoluto do WSL2 do
+#   usuário — SEM caminho fixo de perfil Windows)
 #
 #   Variáveis opcionais (export antes de chamar):
 #     SUPABASE_RESTORE_OWNERS="authenticator service_role ..."  donos adicionais do dump
-#     SUPABASE_RESTORE_PG_PASSWORD="senha-forte-local"          senha do supabase_admin/postgres NO CONTÊINER NOVO (local, não produção)
+#     SUPABASE_RESTORE_PG_PASSWORD="senha-forte-local"          SOBRECARGA opcional da senha do laboratório (default: ALEATÓRIA por
+#                                                               execução, gravada só no CRED_FILE privado 0600; apenas letras e dígitos)
 #     SUPABASE_RESTORE_PORT="15433"                             porta exposta no host (default 15433)
 #
 # GARANTIAS:
@@ -60,7 +87,8 @@
 #     existir, o script ABORTA — não reutiliza, não remove, não reinicia.
 #   - NÃO altera credenciais, permissões ou versão de PostgreSQL de produção.
 #   - Nenhum backup existente é apagado ou modificado.
-#   - Sem senhas em log: a senha vai só para o .pgpass dentro do contêiner.
+#   - Sem senhas em log/stdout: a senha só existe no CRED_FILE privado (0600,
+#     fora do Git) e no .pgpass efêmero dentro do contêiner.
 #
 # ⚠ NÃO VALIDADO: este script NÃO foi executado e NÃO passou por `bash -n` nem
 # por ShellCheck — esta plataforma não tem Bash/Docker. Executar e validar no
@@ -97,13 +125,27 @@ readonly SCRIPT_NAME="02-restaurar-limpo.sh"
 #     DIVERGÊNCIA = FALHA FATAL (era apenas aviso — copy_sha_ok vai ao result-file);
 #   - psql de papéis extras SEM -i nem stdin: chamada interativa com docker exec
 #     sem -i quebra execução automatizada; agora é -c com identificador validado.
-readonly SCRIPT_VERSION="v2.5.0"
+readonly SCRIPT_VERSION="v2.6.0"
 readonly IMAGE="supabase/postgres:15.8.1.085"
-readonly DEFAULT_CONTAINER="dpsjur-restore-final"
+readonly DEFAULT_CONTAINER_BASE="dpsjur-restore-final"
 readonly HOST_PORT="${SUPABASE_RESTORE_PORT:-15433}"
 readonly PG_USER="supabase_admin"
 readonly PG_DB="postgres"
-readonly PG_PASSWORD="${SUPABASE_RESTORE_PG_PASSWORD:-restore-local-only-NAO-producao}"
+# v2.6.0 — a senha do laboratório é GERADA ALEATÓRIA POR EXECUÇÃO e gravada
+# SÓ no CRED_FILE (0600, fora do Git). O default antigo FIXO
+# (restore-local-only-NAO-producao) foi ABOLIDO: nunca mais é usado.
+# Sobrecarga manual permanece possível (SUPABASE_RESTORE_PG_PASSWORD), mas o
+# docker run recebe a senha via --env-file (nunca POSTGRES_HOST_AUTH_METHOD).
+PG_PASSWORD="$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+PG_PASSWORD="$(printf '%s' "${PG_PASSWORD}" | cut -c1-40)"
+if [ -n "${SUPABASE_RESTORE_PG_PASSWORD:-}" ]; then
+    PG_PASSWORD="${SUPABASE_RESTORE_PG_PASSWORD}"
+    case "${PG_PASSWORD}" in
+        *[!A-Za-z0-9]*) printf 'ERRO: SUPABASE_RESTORE_PG_PASSWORD deve conter apenas letras e dígitos (nunca é impressa).\n' >&2; exit 64 ;;
+    esac
+fi
+[ -n "${PG_PASSWORD}" ] || { printf 'ERRO: não foi possível gerar senha aleatória (od+/dev/urandom indisponíveis).\n' >&2; exit 69; }
+CRED_FILE=""
 
 # Donos adicionais detectados no dump (passo 01 imprime a lista). supabase_admin
 # e postgres são criados sempre; aqui vêm os demais (idempotente no passo prepare).
@@ -111,16 +153,23 @@ OWNERS_EXTRA="${SUPABASE_RESTORE_OWNERS:-}"
 
 # v2.1.0 — vínculo com a execução corrente: --run-id compõe o nome do LOG e o
 # resumo classificado vai para --result-file (caminho explícito, lido pelo 05).
+# v2.6.0 — --cred-file ARQ: caminho privado (0600) onde a senha ALEATÓRIA desta
+# execução é gravada (só o CAMINHO vai ao result-file; a senha nunca é impressa).
 RUN_ID=""
 RES_FILE=""
+CRED_FILE_OPT=""
 
 usage() {
     printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [NOME_DO_CONTAINER] [--run-id ID] [--out DIR] [--result-file ARQ]\n' "${SCRIPT_NAME}"
-    printf '\nCria contêiner NOVO (%s) e restaura como supabase_admin com ON_ERROR_STOP=0.\n' "${DEFAULT_CONTAINER}"
+    printf '\nCria contêiner NOVO (%s) e restaura como supabase_admin com ON_ERROR_STOP=0.\n' "${DEFAULT_CONTAINER_BASE}"
     printf 'Não toca em contêineres existentes, VPS ou produção.\n'
     printf '\nOpções:\n'
     printf '  --run-id ID        identificador exclusivo da execução (compõe o nome do log)\n'
     printf '  --out DIRETORIO    onde gravar log (default: ao lado do backup)\n'
+    printf '  --cred-file ARQ    grava a senha ALEATÓRIA do laboratório neste arquivo\n'
+    printf '                     privado (0600; a senha nunca vai a stdout/relatório —\n'
+    printf '                     só o CAMINHO vai ao result-file, para o 05 repassá-lo\n'
+    printf '                     ao 03 via --cred-file)\n'
     printf '  --result-file ARQ  grava nele LOG=…, PSQL_RC=…, ERROS_TOTAL=…,\n'
     printf '                     ERROS_AMBIENTAIS=…, ERROS_NAO_CLASSIFICADAS=…,\n'
     printf '                     COPY_SHA_OK=…, COPY_SHA=… (lido pelo 05).\n'
@@ -130,20 +179,21 @@ usage() {
 }
 
 BACKUP_FILE=""
-CONTAINER="${DEFAULT_CONTAINER}"
+CONTAINER="${DEFAULT_CONTAINER_BASE}"
 OUT_DIR_OPT=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --run-id) shift; RUN_ID="${1:?--run-id requer um identificador}" ;;
         --out) shift; OUT_DIR_OPT="${1:?--out requer um diretório}" ;;
+        --cred-file) shift; CRED_FILE_OPT="${1:?--cred-file requer um caminho}" ;;
         --result-file) shift; RES_FILE="${1:?--result-file requer um caminho}" ;;
         --help|-h) usage; exit 0 ;;
         -*)        printf 'Argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 64 ;;
         *)
             if [ -z "${BACKUP_FILE}" ]; then
                 BACKUP_FILE="$1"
-            elif [ -z "${CONTAINER}" ] || [ "${CONTAINER}" = "${DEFAULT_CONTAINER}" ]; then
+            elif [ -z "${CONTAINER}" ] || [ "${CONTAINER}" = "${DEFAULT_CONTAINER_BASE}" ]; then
                 CONTAINER="$1"
             else
                 printf 'Argumento inesperado: %s\n' "$1" >&2; usage >&2; exit 64
@@ -170,6 +220,39 @@ if [ -n "${RUN_ID}" ]; then
 fi
 
 # ------------------------------------------------------------------------------
+# v2.6.0 — NOMES EXCLUSIVOS POR EXECUÇÃO (run-<ID>): o 05 fixava o contêiner
+# "dpsjur-restore-final", e a colisão com o resto de uma tentativa anterior
+# abortava o passo (73). Com --run-id, o contêiner alvo default passa a ser
+# dpsjur-restore-final-run-<RUN_ID> e a rede dpsjur-restore-net-run-<RUN_ID>:
+# colisão impossível entre execuções, e contêineres/relatórios EXISTENTES
+# permanecem intocados (a guarda contra nome já existente segue ativa).
+# Sem --run-id, o comportamento anterior é preservado (default fixo).
+# ------------------------------------------------------------------------------
+if [ -n "${RUN_ID}" ] && [ "${CONTAINER}" = "${DEFAULT_CONTAINER_BASE}" ]; then
+    CONTAINER="${DEFAULT_CONTAINER_BASE}-run-${RUN_ID}"
+fi
+NET_NAME_BASE="dpsjur-restore-net"
+if [ -n "${RUN_ID}" ]; then
+    NET_NAME_BASE="${NET_NAME_BASE}-run-${RUN_ID}"
+fi
+
+# ------------------------------------------------------------------------------
+# v2.6.0 — CRED_FILE: arquivo privado (0600, fora do Git) com a credencial do
+# laboratório desta execução. Nunca vai a stdout/relatório — só o CAMINHO dele
+# vai ao result-file (CRED_FILE=...), para o 05 repassá-lo ao 03 (--cred-file).
+# ------------------------------------------------------------------------------
+# CRED_FILE só é RESOLVIDO depois que OUT_DIR existe (a seguir).
+write_cred_file() {
+    [ -z "${CRED_FILE}" ] && return 0
+    {
+        printf '# Credencial do LABORATÓRIO local (contêiner efêmero) — NÃO É credencial de produção.\n'
+        printf '# Não versionar. Pode remover este arquivo após o fim da auditoria.\n'
+        printf 'PG_PASSWORD=%s\n' "${PG_PASSWORD}"
+    } > "${CRED_FILE}" 2>/dev/null || { printf 'ERRO: falha ao gravar o arquivo de credencial privado.\n' >&2; exit 71; }
+    chmod 600 "${CRED_FILE}" 2>/dev/null || true
+}
+
+# ------------------------------------------------------------------------------
 # v2.2.0 — TRAP ÚNICO DE SAÍDA: havia TRÊS traps EXIT (rm da cópia de trabalho,
 # rm da rede e cleanup_on_fail) que se SOBRESCREVEM entre si — em bash só o
 # último trap fica ativo, e a cópia de trabalho vazava em qualquer saída.
@@ -186,6 +269,11 @@ on_exit() {
     # 1. cópia de trabalho: removida SEMPRE (o ORIGINAL nunca é tocado)
     if [ -n "${WORK_COPY}" ] && [ -f "${WORK_COPY}" ]; then
         rm -f "${WORK_COPY}" 2>/dev/null || true
+    fi
+    # 1-b. .pgpass DENTRO do contêiner: removidos em qualquer saída (o de
+    #      restauração e o do postgres) — a senha não sobrevive à etapa.
+    if [ -n "${CONTAINER}" ] && docker ps --format '{{.Names}}' 2>/dev/null | grep -Fxq "${CONTAINER}"; then
+        docker exec "${CONTAINER}" rm -f /tmp/.pgpass-restore /tmp/.pgpass-postgres >/dev/null 2>&1 || true
     fi
     # 2. rede isolada: removida se o contêiner não estiver vivo
     #    (o passo 03 precisa da rede enquanto o contêiner existir)
@@ -224,6 +312,7 @@ write_res_failure() {
         printf 'ERROS_NAO_CLASSIFICADAS=\n'
         printf 'COPY_SHA_OK=0\n'
         printf 'COPY_SHA=%s\n' "${COPY_FINAL_SHA}"
+        printf 'CRED_FILE=%s\n' "${CRED_FILE}"
     } > "${RES_FILE}" 2>/dev/null || true
     chmod 600 "${RES_FILE}" 2>/dev/null || true
 }
@@ -268,6 +357,24 @@ else
 fi
 mkdir -p "${OUT_DIR}"
 chmod 700 "${OUT_DIR}" 2>/dev/null || true
+
+# ------------------------------------------------------------------------------
+# v2.6.0 — RESOLUÇÃO do CRED_FILE (agora OUT_DIR existe): caminho explícito
+# (--cred-file) ou nome determinístico dentro de --out. Guarda anti-colisão:
+# CRED_FILE pré-existente pertence a OUTRA execução — recusar (nada é
+# sobrescrito; contêineres/backups/relatórios existentes permanecem intactos).
+# ------------------------------------------------------------------------------
+if [ -n "${CRED_FILE_OPT}" ]; then
+    CRED_FILE="${CRED_FILE_OPT}"
+    mkdir -p "$(dirname "${CRED_FILE}")" 2>/dev/null || true
+elif [ -n "${OUT_DIR_OPT}" ]; then
+    CRED_FILE="${OUT_DIR_OPT}/.cred-lab-${RUN_ID:-semrun}-${STAMP}.tmp"
+fi
+if [ -n "${CRED_FILE}" ] && [ -e "${CRED_FILE}" ]; then
+    printf 'ERRO: arquivo de credencial já existe: %s — cada execução tem credencial PRÓPRIA; remova o lixo de teste ou escolha outro --cred-file.\n' "${CRED_FILE}" >&2
+    exit 73
+fi
+
 WORK_COPY="$(mktemp "${OUT_DIR}/.restore-copy-${STAMP}-XXXXXX.sql.gz")"
 # v2.3.0 — gzip -t no ORIGINAL antes da cópia (prova de integridade do original).
 gzip -t "${BACKUP_ABS}" || { printf 'ERRO: ORIGINAL (%s) falhou em gzip -t antes da cópia — abortando (o ORIGINAL não foi alterado).\n' "${BACKUP_ABS}" >&2; exit 71; }
@@ -334,37 +441,96 @@ fi
 # "docker network sem saída"), sem --network bridge: a porta fica vinculada
 # a 127.0.0.1 e TODAS as conexões psql são internas ao contêiner
 # (-h 127.0.0.1). O contêiner não precisa de internet para restaurar.
-NET_NAME="dpsjur-restore-net-${STAMP}"
+# v2.6.0: NET_NAME_BASE já vem com o sufixo da execução quando há --run-id
+# (dpsjur-restore-net-run-<RUN_ID>); sem run-id, preserva o comportamento antigo.
+NET_NAME="${NET_NAME_BASE}"
+[ -n "${RUN_ID}" ] || NET_NAME="dpsjur-restore-net-${STAMP}"
 if ! docker network create --internal "${NET_NAME}" >/dev/null 2>&1; then
     printf 'ERRO: não foi possível criar a rede interna isolada %s — abortando (o restore EXIGE rede sem saída; fix 11).\n' "${NET_NAME}" >&2
     exit 72
 fi
 # (limpeza da rede é responsabilidade do trap ÚNICO on_exit)
 
+# v2.6.0 — CRED_ENV: --env-file EFÊMERO com POSTGRES_PASSWORD — a credencial
+# ALEATÓRIA desta execução. Sem isso o contêiner morre na inicialização
+# ("superuser password is not specified" — exit 70 real de 07/12/2026).
+# POSTGRES_HOST_AUTH_METHOD=trust é PROIBIDO e nunca é usado. O env-file é
+# removido imediatamente após o run (a senha não fica exposta em arquivo mais
+# tempo que o necessário e nunca aparece em docker inspect do host como arg).
+CRED_ENV_FILE="$(mktemp "${OUT_DIR}/.pg-env-${STAMP}-XXXXXX")"
+chmod 600 "${CRED_ENV_FILE}" 2>/dev/null || true
+# A credencial também é persistida no CRED_FILE privado (0600, fora do Git) —
+# único lugar no host onde ela existe depois disso.
+write_cred_file
+{
+    printf 'POSTGRES_PASSWORD=%s\n' "${PG_PASSWORD}"
+} > "${CRED_ENV_FILE}"
+cleanup_cred_env() { rm -f "${CRED_ENV_FILE}" 2>/dev/null || true; }
+
 docker_run() {
     docker run -d \
         --name "${CONTAINER}" \
         --network "${NET_NAME}" \
         --publish "127.0.0.1:${HOST_PORT}:5432" \
+        --env-file "${CRED_ENV_FILE}" \
         --env "POSTGRES_USER=postgres" \
         --env "POSTGRES_DB=${PG_DB}" \
         "${IMAGE}"
 }
 
-printf '\n[1/6] Criando contêiner novo "%s"...\n' "${CONTAINER}"
+printf '\n[1/6] Criando contêiner novo "%s" (POSTGRES_PASSWORD aleatória desta execução, via --env-file)...\n' "${CONTAINER}"
 docker_run > /dev/null
+cleanup_cred_env
 
-printf '[2/6] Aguardando PostgreSQL aceitar conexões (até 120s)...\n'
+printf '[2/6] Aguardando PostgreSQL aceitar conexões (até 120s; morte do contêiner aborta na hora)...\n'
+# v2.6.0: TODAS as conexões psql daqui em diante usam .pgpass com a MESMA
+# credencial aleatória desta execução (scram-sha-256 do Supabase/postgres não
+# aceita conexão TCP sem senha). O .pgpass do usuário "postgres" é gravado por
+# stdin (sem eco no log) e removido no fim ([6/6] + trap).
+PGPASS_LINE="127.0.0.1:5432:*:postgres:${PG_PASSWORD}"
+# v2.6.0: se este exec falhar, o contêiner provavelmente MORREU já na
+# inicialização — capturar o docker logs e abortar com o código PRÓPRIO 75
+# (nada de exit genérico 1 de errexit antes do laço de detecção).
+if ! docker exec -i "${CONTAINER}" bash -c 'cat > /tmp/.pgpass-postgres && chmod 600 /tmp/.pgpass-postgres' <<< "${PGPASS_LINE}"; then
+    unset PGPASS_LINE
+    LOG_PRIV="${OUT_DIR}/docker-logs-${CONTAINER}-${STAMP}.log"
+    docker logs "${CONTAINER}" > "${LOG_PRIV}" 2>&1 || true
+    chmod 600 "${LOG_PRIV}" 2>/dev/null || true
+    CT_STATE="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || true)"
+    printf 'ERRO FATAL: o contêiner %s não aceitou o preparo inicial (estado: %s) — provável morte na inicialização.\n' "${CONTAINER}" "${CT_STATE:-desconhecido}" >&2
+    printf 'Causa provável no docker logs (arquivo privado, sem eco no console): %s\n' "${LOG_PRIV}" >&2
+    printf 'O contêiner foi PRESERVADO para inspeção (nada foi removido).\n' >&2
+    exit 75
+fi
+unset PGPASS_LINE
 pg_ready() {
-    docker exec "${CONTAINER}" psql -h 127.0.0.1 -U postgres -d postgres -tAc 'SELECT 1' >/dev/null 2>&1
+    docker exec "${CONTAINER}" bash -c \
+        'PGPASSFILE=/tmp/.pgpass-postgres psql -h 127.0.0.1 -U postgres -d postgres -tAc "SELECT 1"' >/dev/null 2>&1
 }
+# v2.6.0: cada iteração confere docker inspect — se o contêiner MORREU durante a
+# inicialização (ex.: senha ausente/inválida), aborta IMEDIATAMENTE com código
+# PRÓPRIO (75), apontando para o docker logs gravado em LOG_PRIV (0600) — sem
+# esperar os 120s inteiros inutilmente.
 READY=0
 for _ in $(seq 1 60); do
+    CT_STATE="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || true)"
+    if [ "${CT_STATE}" = "exited" ] || [ "${CT_STATE}" = "dead" ]; then
+        LOG_PRIV="${OUT_DIR}/docker-logs-${CONTAINER}-${STAMP}.log"
+        docker logs "${CONTAINER}" > "${LOG_PRIV}" 2>&1 || true
+        chmod 600 "${LOG_PRIV}" 2>/dev/null || true
+        printf 'ERRO FATAL: o contêiner %s morreu durante a inicialização (estado: %s).\n' "${CONTAINER}" "${CT_STATE}" >&2
+        printf 'Causa provável no docker logs (arquivo privado, sem eco no console): %s\n' "${LOG_PRIV}" >&2
+        printf 'O contêiner morto foi PRESERVADO para inspeção (nada foi removido).\n' >&2
+        exit 75
+    fi
     if pg_ready; then READY=1; break; fi
     sleep 2
 done
 if [ "${READY}" -ne 1 ]; then
-    printf 'ERRO: PostgreSQL não ficou pronto em 120s. Ver logs: docker logs %s\n' "${CONTAINER}" >&2
+    LOG_PRIV="${OUT_DIR}/docker-logs-${CONTAINER}-${STAMP}.log"
+    docker logs "${CONTAINER}" > "${LOG_PRIV}" 2>&1 || true
+    chmod 600 "${LOG_PRIV}" 2>/dev/null || true
+    printf 'ERRO: PostgreSQL não ficou pronto em 120s. Logs do contêiner em: %s\n' "${LOG_PRIV}" >&2
     exit 70
 fi
 printf '      PostgreSQL pronto.\n'
@@ -373,22 +539,53 @@ printf '[3/6] Preparando papéis e extensões (idempotente)...\n'
 # Papel principal: supabase_admin SUPERUSUÁRIO (comprovado que é ele quem possui
 # o event trigger pgrst_drop_watch na origem — restaurar como postgres falha com
 # "must be owner of event trigger pgrst_drop_watch").
-docker exec -i "${CONTAINER}" psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=0 <<SQL
+# v2.6.0: o SQL é construído em ARQUIVO TEMPORÁRIO no HOST (senha interpolada
+# pelo SHELL DO HOST, delimitador QUOTED no heredoc), transferido por docker cp
+# para /tmp/prepare.sql, executado e REMOVIDO do contêiner — a senha nunca
+# aparece na linha de comando (docker inspect) nem em heredoc não citado.
+PREPARE_SQL="$(mktemp "${OUT_DIR}/.prepare-${STAMP}-XXXXXX.sql")"
+chmod 600 "${PREPARE_SQL}" 2>/dev/null || true
+cat <<'PREP_SQL' > "${PREPARE_SQL}"
 -- Papéis donos (idempotente)
-DO \$\$
+DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin') THEN
-    CREATE ROLE supabase_admin LOGIN SUPERUSER PASSWORD '${PG_PASSWORD}';
+    CREATE ROLE supabase_admin LOGIN SUPERUSER;
   ELSE
     ALTER ROLE supabase_admin WITH LOGIN SUPERUSER;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
     CREATE ROLE postgres LOGIN SUPERUSER;
+  ELSE
+    ALTER ROLE postgres WITH LOGIN SUPERUSER;
   END IF;
 END
-\$\$;
-SQL
-
+$$;
+-- v2.6.0: a senha do laboratório é REAFIRMADA no fim do preparo — se o
+-- restore aplicar um ALTER ROLE ... PASSWORD vindo do dump, o passo 03
+-- continua autenticando com a MESMA credencial desta execução.
+-- Extensões frequentemente exigidas por dumps Supabase (idempotente; pg_net é
+-- a que faltou na Tentativa 1). fix 11: pg_net NÃO é criado — bloqueado
+-- explicitamente no restore (a rede do contêiner é isolada).
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS pgjwt;
+CREATE EXTENSION IF NOT EXISTS pgsodium;
+ALTER ROLE supabase_admin WITH LOGIN SUPERUSER PASSWORD 'PREP_PASSWORD_TOKEN';
+ALTER ROLE postgres WITH LOGIN SUPERUSER PASSWORD 'PREP_PASSWORD_TOKEN';
+PREP_SQL
+# Interpolação ÚNICA e controlada da senha (token nunca aparece em produção real).
+awk -v pw="${PG_PASSWORD}" '{ gsub(/PREP_PASSWORD_TOKEN/, pw); print }' "${PREPARE_SQL}" > "${PREPARE_SQL}.tmp" && mv "${PREPARE_SQL}.tmp" "${PREPARE_SQL}"
+chmod 600 "${PREPARE_SQL}" 2>/dev/null || true
+if ! docker cp "${PREPARE_SQL}" "${CONTAINER}:/tmp/prepare.sql"; then
+    printf 'ERRO: falha ao transferir o SQL de preparo para o contêiner — abortando.\n' >&2
+    rm -f "${PREPARE_SQL}"
+    exit 71
+fi
+rm -f "${PREPARE_SQL}" 2>/dev/null || true
+if ! docker exec "${CONTAINER}" bash -c 'PGPASSFILE=/tmp/.pgpass-postgres psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=0 -f /tmp/prepare.sql; rc=$?; rm -f /tmp/prepare.sql; exit $rc'; then
+    printf 'ERRO: falha na execução do SQL de preparo (papéis/extensões) — veja o log.\n' >&2
+    exit 71
+fi
 # Donos adicionais detectados no passo 01 (lista separada por espaço).
 # v2.2.0: a versão anterior era uma chamada INTERATIVA quebrada — `docker exec`
 # sem -i com heredoc por stdin (o SQL nunca chegava ao psql) e :'role_name'
@@ -401,12 +598,8 @@ for ROLE_NAME in ${OWNERS_EXTRA}; do
         *) printf 'ERRO: nome de papel inválido em SUPABASE_RESTORE_OWNERS: %s — abortando.\n' "${ROLE_NAME}" >&2; exit 64 ;;
     esac
     printf '      criando papel dono (se ausente): %s\n' "${ROLE_NAME}"
-    if ! docker exec "${CONTAINER}" psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=0 \
-        -c "DO \$\$ BEGIN
-              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${ROLE_NAME}') THEN
-                EXECUTE format('CREATE ROLE %I LOGIN', '${ROLE_NAME}');
-              END IF;
-            END \$\$;"; then
+    if ! docker exec "${CONTAINER}" bash -c \
+        "PGPASSFILE=/tmp/.pgpass-postgres psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=0 -c \"DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${ROLE_NAME}') THEN EXECUTE format('CREATE ROLE %I LOGIN', '${ROLE_NAME}'); END IF; END \$\$;\""; then
         printf 'ERRO: falha ao criar papel dono %s — veja o log.\n' "${ROLE_NAME}" >&2
         exit 71
     fi
@@ -414,13 +607,10 @@ done
 
 # Extensões frequentemente exigidas por dumps Supabase (idempotente; pg_net é a
 # que faltou na Tentativa 1). ON_ERROR_STOP=0: erro aqui não aborta — fica no log.
-docker exec -i "${CONTAINER}" psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=0 <<'SQL'
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
--- fix 11: pg_net NÃO é criado aqui — bloqueado explicitamente no restore
--- (a rede do contêiner é isolada e o pg_net só faria conexões de saída).
-CREATE EXTENSION IF NOT EXISTS pgjwt;
-CREATE EXTENSION IF NOT EXISTS pgsodium;
-SQL
+# v2.6.0: as extensões passam pelo MESMO arquivo de preparo (/tmp/prepare.sql),
+# executado acima — garantia de que CREATE EXTENSION roda como superusuário
+# postgres autenticado com a MESMA credencial desta execução.
+# (bloco movido para dentro do PREPARE_SQL acima — ver -- Papéis donos)
 
 printf '[4/6] Copiando a CÓPIA de trabalho do .sql.gz para dentro do contêiner (/tmp/backup.sql.gz)...\n'
 # v2.5.0: o docker cp também é explícito — sem isso, uma falha da transferência
@@ -472,9 +662,13 @@ printf '[5/6] Restaurando como supabase_admin (ON_ERROR_STOP=0 — registra TODO
 # sobrescrito logo em seguida. O .pgpass válido é gravado UMA VEZ, via stdin.
 # A senha não pode entrar por variável visível em docker inspect: gravamos o
 # .pgpass via stdin (sem eco no log) e removemos ao final.
-docker exec -i "${CONTAINER}" bash -c 'cat > /tmp/.pgpass-restore && chmod 600 /tmp/.pgpass-restore' <<PGPASS
-127.0.0.1:5432:*:${PG_USER}:${PG_PASSWORD}
-PGPASS
+# v2.6.0: o heredoc usa delimitador QUOTED ('PGPASS') — a linha do .pgpass é
+# construída fora (PGPASS_LINE) e expandida pelo SHELL DO HOST, garantindo que a
+# MESMA senha gerada nesta execução seja usada no psql de restauração (o dump
+# pode trazer ALTER ROLE ... PASSWORD e trocá-la; ver reafirmação no [3/6]).
+PGPASS_LINE="127.0.0.1:5432:*:${PG_USER}:${PG_PASSWORD}"
+docker exec -i "${CONTAINER}" bash -c 'cat > /tmp/.pgpass-restore && chmod 600 /tmp/.pgpass-restore' <<< "${PGPASS_LINE}"
+unset PGPASS_LINE
 
 # Restauração: psql -v ON_ERROR_STOP=0 (continua e registra todos os erros).
 # Saída completa em LOG_FILE; erros também resumidos ao final.
@@ -549,13 +743,29 @@ if [ -n "${RES_FILE}" ]; then
         # outro valor força NÃO COMPROVADO.
         printf 'COPY_SHA_OK=%s\n' "${COPY_SHA_OK}"
         printf 'COPY_SHA=%s\n' "${COPY_FINAL_SHA}"
+        # v2.6.0: só o CAMINHO do arquivo de credencial — NUNCA a senha.
+        printf 'CRED_FILE=%s\n' "${CRED_FILE}"
     } > "${RES_FILE}"
     chmod 600 "${RES_FILE}" 2>/dev/null || true
     printf '      resumo classificado gravado em: %s\n' "${RES_FILE}"
 fi
 
-# Remover .pgpass interno e o dump copiado (higiene; dump original no host intacto)
-docker exec "${CONTAINER}" rm -f /tmp/.pgpass-restore >/dev/null 2>&1 || true
+# v2.6.0: se o dump trouxe ALTER ROLE ... PASSWORD, a senha do laboratório é
+# REAFIRMADA DEPOIS do restore — garante que o 03 autentica com a MESMA
+# credencial desta execução (a nota "erro aborta com código próprio" vale:
+# a falha sai com exit 71 antes da remoção dos .pgpass).
+if ! docker exec "${CONTAINER}" bash -c \
+    "PGPASSFILE=/tmp/.pgpass-postgres psql -h 127.0.0.1 -U postgres -d postgres -tAc \
+     \"ALTER ROLE supabase_admin WITH LOGIN SUPERUSER PASSWORD '${PG_PASSWORD}'; ALTER ROLE postgres WITH LOGIN SUPERUSER PASSWORD '${PG_PASSWORD}';\"" >/dev/null 2>&1; then
+    printf 'ERRO FATAL: falha ao reafirmar a credencial do laboratório após o restore — o 03 não autenticaria; abortando.\n' >&2
+    exit 71
+fi
+
+# Remover .pgpass interno (o de restauração E o do postgres) e o dump copiado
+# (higiene; dump original no host intacto). O CRED_ENV_FILE já foi removido
+# logo após o docker run; o CRED_FILE PRIVADO (0600) permanece no host — é a
+# única cópia da credencial desta execução (a senha nunca vai a stdout/relatório).
+docker exec "${CONTAINER}" rm -f /tmp/.pgpass-restore /tmp/.pgpass-postgres >/dev/null 2>&1 || true
 # NOTA: /tmp/backup.sql.gz é mantido dentro do contêiner para o passo 03 poder
 # comparar "exigido pelo dump" vs "instalado", se necessário.
 # fix 11/v2.2.0: higiene da rede isolada é responsabilidade do trap ÚNICO
@@ -575,6 +785,7 @@ printf 'Erros no log   : %s (total=%s ambientais=%s não classificados=%s)\n' "$
 printf 'Execução (run) : %s\n' "${RUN_ID:-não informado}"
 printf 'Próximo passo  : ./03-validar-restauracao.sh %s\n' "${CONTAINER}"
 printf 'Rede isolada   : %s (contêiner sem saída para a internet; fix 11)\n' "${NET_NAME}"
+printf 'Credencial lab : %s (arquivo privado 0600 — a senha nunca é impressa)\n' "${CRED_FILE:-não persistida}"
 printf 'pg_net         : bloqueado explicitamente no restore (fix 11)\n'
 printf '=================================================================\n'
 printf 'A restauração SÓ será "validada" após a execução real e o relatório do passo 03.\n'

@@ -116,12 +116,19 @@ O que o UM comando faz, em ordem:
 3. **[C] Passo 01**: lê o próprio `.sql.gz` (sem banco): versão de origem,
    extensões, papéis, donos, CREATE TABLE, tabelas com COPY, colunas por
    tabela, GRANTs. Relatório `diagnostico-backup-run-<ID>.txt`.
-4. **[D] Passo 02**: contêiner NOVO `supabase/postgres:15.8.1.085`, porta
-   127.0.0.1:15433, papéis+extensões; restaura de CÓPIA de trabalho (o
-   original nunca é escrito; SHA-256 antes/depois e cópia byte-idêntica); 
-   `ON_ERROR_STOP=0` — por isso o 02 **classifica cada erro efetivo** no
-   resumo (o psql retorna 0 mesmo com erros) e o 05 exige
-   ERROS_NAO_CLASSIFICADAS=0 **e COPY_SHA_OK=1**.
+4. **[D] Passo 02**: contêiner NOVO `supabase/postgres:15.8.1.085` com nome
+   `run-<ID>` (ex.: `dpsjur-restore-final-run-<ID>` — colisão com contêineres
+   de tentativas anteriores é impossível), porta 127.0.0.1:15433, papéis+
+   extensões; **POSTGRES_PASSWORD ALEATÓRIA por execução** (via `--env-file`
+   efêmero; nunca `POSTGRES_HOST_AUTH_METHOD=trust`); restaura de CÓPIA de
+   trabalho (o original nunca é escrito; SHA-256 antes/depois e cópia
+   byte-idêntica); `ON_ERROR_STOP=0` — por isso o 02 **classifica cada erro
+   efetivo** no resumo (o psql retorna 0 mesmo com erros) e o 05 exige
+   ERROS_NAO_CLASSIFICADAS=0 **e COPY_SHA_OK=1**. A credencial é gravada só no
+   `--cred-file` (0600, fora do Git) e reafirmada após o restore (se o dump
+   trouxer `ALTER ROLE ... PASSWORD`); o contêiner é vigiado durante a
+   inicialização — se morrer, aborta imediatamente com exit 75 apontando para
+   o `docker logs` gravado em arquivo privado (0600), sem esperar os 120s.
 5. **[E] Passo 03**: somente leitura no banco restaurado: tabelas, contagens,
    colunas, sequências, funções, GRANTs, RLS, extensões — compara com o passo
    01 e grava o arquivo de incompletudes (7 contadores + COMPARACAO_RODOU).

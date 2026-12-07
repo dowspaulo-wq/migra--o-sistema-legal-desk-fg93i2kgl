@@ -419,10 +419,18 @@ printf '\n=================================================================\n'
 printf 'D. PASSO 02 — restauração limpa (contêiner efêmero, rede isolada)\n'
 printf '=================================================================\n'
 
+# v2.4.0: CRED_02 é lido do result-file do 02 (só o CAMINHO do arquivo privado
+# 0600; a senha em si nunca passa por aqui) e repassado ao 03 via --cred-file —
+# o 03 autentica com a MESMA credencial aleatória desta execução.
+# v2.4.1: o NOME do contêiner e da rede leva o sufixo run-<RUN_ID> — colisão com
+# o dpsjur-restore-final de tentativa anterior fica impossível; e o CRED_FILE é
+# RESOLVIDO PELO 02 (default determinístico dentro de --out) — o 05 só lê o
+# CAMINHO do result-file.
 RES_02="${PRIVATE_DIR}/.02-resultado-${RUN_ID}.tmp"
 RC=0
-bash "${SCRIPT_DIR}/02-restaurar-limpo.sh" "${BACKUP_FILE}" dpsjur-restore-final \
-    --run-id "${RUN_ID}" --out "${PRIVATE_DIR}/logs" --result-file "${RES_02}" || RC=$?
+bash "${SCRIPT_DIR}/02-restaurar-limpo.sh" "dpsjur-restore-final-run-${RUN_ID}" \
+    --run-id "${RUN_ID}" --out "${PRIVATE_DIR}/logs" --result-file "${RES_02}" \
+    "${BACKUP_FILE}" || RC=$?
 if [ "${RC}" -ne 0 ]; then
     printf 'ERRO: o 02 falhou (código %s) — abortando em cascata.\n' "${RC}" >&2
     note "D restauração (02): FALHOU (código ${RC})"
@@ -430,7 +438,22 @@ if [ "${RC}" -ne 0 ]; then
 fi
 EVID_LOG02="$(awk -F= '$1=="LOG" {print $2}' "${RES_02}" 2>/dev/null || true)"
 EVID_RES02="${RES_02}"
-note "D restauração (02): OK (resumo classificado em ${RES_02})"
+CRED_02="$(awk -F= '$1=="CRED_FILE" {print $2}' "${RES_02}" 2>/dev/null || true)"
+note "D restauração (02): OK (resumo classificado em ${RES_02}; credencial em arquivo privado)"
+
+# v2.4.0: o 02 PRECISA ter gravado CRED_FILE (o 03 autentica com a MESMA
+# credencial aleatória desta execução). Ausente = abortar em cascata — a senha
+# em si nunca aparece, só o caminho do arquivo privado 0600.
+if [ -z "${CRED_02}" ]; then
+    printf 'ERRO: o 02 não informou CRED_FILE no result-file — o 03 não tem como autenticar.\n' >&2
+    note "D restauração (02): FALHOU (CRED_FILE ausente no result-file)"
+    finish 14 "NÃO COMPROVADO" "restauração (02) não gravou CRED_FILE no result-file"
+fi
+if [ ! -f "${CRED_02}" ] || [ ! -r "${CRED_02}" ]; then
+    printf 'ERRO: arquivo de credencial informado pelo 02 não existe ou é ilegível (veja o log do 02).\n' >&2
+    note "D restauração (02): FALHOU (CRED_FILE ilegível)"
+    finish 14 "NÃO COMPROVADO" "arquivo de credencial do laboratório ausente ou ilegível"
+fi
 
 # ------------------------------------------------------------------------------
 # E. PASSO 03 — validação do destino + comparações origem×destino. O 03 grava
@@ -442,11 +465,15 @@ printf '=================================================================\n'
 
 INCOMP_FILE="${PRIVATE_DIR}/.incompletudes-${RUN_ID}.tmp"
 RC=0
-bash "${SCRIPT_DIR}/03-validar-restauracao.sh" dpsjur-restore-final \
+# v2.4.0: --cred-file repassado ao 03 — MESMA credencial aleatória do 02
+# (CRED_02 veio do result-file do 02). Sem credencial, o 03 aborta com erro
+# claro; nunca uma senha fixa.
+bash "${SCRIPT_DIR}/03-validar-restauracao.sh" "dpsjur-restore-final-run-${RUN_ID}" \
     --diagnostico "${DIAGNOSTICO}" \
     --out "${PRIVATE_DIR}" \
     --run-id "${RUN_ID}" \
-    --incompletudes "${INCOMP_FILE}" || RC=$?
+    --incompletudes "${INCOMP_FILE}" \
+    --cred-file "${CRED_02}" || RC=$?
 if [ "${RC}" -ne 0 ]; then
     printf 'ERRO: o 03 falhou (código %s) — abortando em cascata.\n' "${RC}" >&2
     note "E validação (03)  : FALHOU (código ${RC})"
@@ -454,7 +481,7 @@ if [ "${RC}" -ne 0 ]; then
 fi
 EVID_VAL03="${PRIVATE_DIR}/validacao-restauracao-dpsjur-restore-final-run-${RUN_ID}.txt"
 EVID_INCOMP="${INCOMP_FILE}"
-note "E validação (03)  : OK"
+note "E validação (03)  : OK (credencial unificada com o 02)"
 
 # ------------------------------------------------------------------------------
 # F. VEREDITO: RECUPERÁVEL só com prova COMPLETA e VÁLIDA da execução corrente.

@@ -2,7 +2,15 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 3
 # Script: docs/vps/restore-validacao/03-validar-restauracao.sh
-# Versão: v2.1.0
+# Versão: v2.2.0
+# v2.2.0 (0.0.724): CREDENCIAL UNIFICADA — o 03 aceita --cred-file ARQ (a MESMA
+# senha ALEATÓRIA gerada pelo 02 para esta execução; o 05 lê o caminho do
+# result-file do 02 e repassa). O default fixo antigo foi ABOLIDO: sem --cred-file
+# e sem SUPABASE_RESTORE_PG_PASSWORD, o 03 usa o modo SOCKET SEM SENHA (que
+# depende do trust interno do contêiner, sem nenhuma senha fixa no kit) — se o
+# socket falhar, o TCP aborta com erro claro; NUNCA mais uma senha hardcoded.
+# A senha é gravada no .pgpass EFÊMERO dentro do contêiner (por stdin, sem eco)
+# e nunca aparece em stdout, log ou relatório.
 # v2.1.0 (0.0.718): as DUAS chamadas printf com formato iniciado por hífen
 # corrigidas (printf -- antes de '--- Lista de funções...' e '--- Tabelas com
 # RLS...') — o mesmo defeito que matou o 01 na execução real de 07/12/2026
@@ -13,7 +21,8 @@
 #
 #   ./03-validar-restauracao.sh dpsjur-restore-final \
 #       [--diagnostico caminho/do/diagnostico-backup-*.txt] \
-#       [--out DIRETORIO_DE_SAIDA] [--run-id ID] [--incompletudes ARQUIVO]
+#       [--out DIRETORIO_DE_SAIDA] [--run-id ID] [--incompletudes ARQUIVO] \
+#       [--cred-file ARQUIVO_DE_CREDENCIAL_DO_PASSO_02]
 #
 # O que é verificado (TUDO SOMENTE LEITURA — SELECT e catálogo; nenhum INSERT/
 # UPDATE/DELETE/DDL; nenhum backup tocado; nenhuma VPS):
@@ -35,9 +44,10 @@
 #     vira linha AUSENTE NO DESTINO / NÃO EXTRAÍDA DO DUMP no relatório.
 #
 # CONEXÃO: docker exec DENTRO do próprio contêiner (psql -U supabase_admin).
-# Primeiro tenta socket local (sem senha); se falhar, usa TCP 127.0.0.1 com
-# .pgpass gravado dentro do contêiner a partir de SUPABASE_RESTORE_PG_PASSWORD
-# (mesmo default do passo 02). Nada sai da máquina local; senha nunca vai ao log.
+# Ordem: socket local → TCP 127.0.0.1 com a senha de --cred-file /
+# SUPABASE_RESTORE_PG_PASSWORD no .pgpass efêmero (gravado por stdin, sem eco).
+# Sem credencial disponível e sem socket, ABORTA com código 70 (não há mais
+# senha fixa de contingência). Nada sai da máquina local; senha nunca vai ao log.
 #
 # SAÍDA: relatório completo em arquivo (validacao-restauracao-<container>-
 # <data>.txt) + resumo no stdout. COPIAR O ARQUIVO E COLAR DE VOLTA NO CHAT —
@@ -55,11 +65,14 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="03-validar-restauracao.sh"
-readonly SCRIPT_VERSION="v2.1.0"
+readonly SCRIPT_VERSION="v2.2.0"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly PG_USER="supabase_admin"
 readonly PG_DB="postgres"
-readonly PG_PASSWORD="${SUPABASE_RESTORE_PG_PASSWORD:-restore-local-only-NAO-producao}"
+# v2.2.0: NENHUMA senha fixa/default. A senha vem de --cred-file (mesma
+# credencial aleatória do 02 desta execução) ou de SUPABASE_RESTORE_PG_PASSWORD.
+PG_PASSWORD="${SUPABASE_RESTORE_PG_PASSWORD:-}"
+CRED_FILE_ARG=""
 
 # Schemas internos excluídos de TABELAS e FUNÇÕES (catálogo e infraestrutura
 # do PostgreSQL; os schemas do Supabase — auth, storage, extensions — permanecem).
@@ -88,6 +101,7 @@ while [ $# -gt 0 ]; do
         --out)           shift; OUT_DIR="${1:?--out requer um diretório}" ;;
         --run-id)        shift; RUN_ID="${1:?--run-id requer um identificador}" ;;
         --incompletudes) shift; INCOMP_FILE="${1:?--incompletudes requer um caminho}" ;;
+        --cred-file)     shift; CRED_FILE_ARG="${1:?--cred-file requer um arquivo}" ;;
         --help|-h)       usage; exit 0 ;;
         -*)              printf 'Argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 64 ;;
         *)
@@ -111,6 +125,27 @@ if [ -z "${OUT_DIR}" ]; then
     OUT_DIR="${TMPDIR:-/tmp}/dpsjur-restore-validacao"
 fi
 mkdir -p "${OUT_DIR}"
+
+# v2.2.0 — credencial: --cred-file (arquivo privado 0600 do 02) tem prioridade
+# sobre a env. Formato chave=valor; a senha nunca é impressa nem vai ao log.
+# v2.3.0: com --cred-file, a senha é OBRIGATÓRIA — sem ela o 03 aborta (o modo
+# socket é apenas OTIMIZAÇÃO quando a credencial coincide; a prova da credencial
+# correta é o TCP com .pgpass). Sem --cred-file e sem env, também aborta —
+# NUNCA mais uma senha fixa.
+if [ -n "${CRED_FILE_ARG}" ]; then
+    [ -f "${CRED_FILE_ARG}" ] || { printf 'ERRO: arquivo de credencial não encontrado: %s\n' "${CRED_FILE_ARG}" >&2; exit 66; }
+    CRED_PERMS="$(stat -c '%a' "${CRED_FILE_ARG}" 2>/dev/null || true)"
+    if [ "${CRED_PERMS}" != "600" ]; then
+        printf 'ERRO: arquivo de credencial sem permissão 0600 (%s): %s — recuse credencial exposta.\n' "${CRED_PERMS:-?}" "${CRED_FILE_ARG}" >&2
+        exit 66
+    fi
+    PG_PASSWORD="$(awk -F= '$1=="PG_PASSWORD" {print $2}' "${CRED_FILE_ARG}")"
+    [ -n "${PG_PASSWORD}" ] || { printf 'ERRO: %s não contém PG_PASSWORD= (formato esperado do cred-file do 02).\n' "${CRED_FILE_ARG}" >&2; exit 66; }
+elif [ -z "${SUPABASE_RESTORE_PG_PASSWORD:-}" ]; then
+    printf 'ERRO: sem credencial — passe --cred-file ARQ (o arquivo 0600 gravado pelo 02 nesta execução)\n' >&2
+    printf 'ou exporte SUPABASE_RESTORE_PG_PASSWORD. O 03 não tem mais senha fixa de contingência.\n' >&2
+    exit 66
+fi
 
 # v2.1.0: com --run-id, TODOS os artefatos desta execução levam o ID no nome —
 # o 05 lê o caminho EXPLÍCITO desta execução, nunca o "mais novo" (ls -1t banido).
@@ -174,7 +209,14 @@ PGPASS
     else
         printf 'ERRO: não foi possível conectar como %s ao banco %s no contêiner "%s"\n' "${PG_USER}" "${PG_DB}" "${CONTAINER}" >&2
         printf '(nem via socket, nem via TCP). Confirme que o passo 02 criou este contêiner\n' >&2
-        printf 'e que a senha coincide (variável SUPABASE_RESTORE_PG_PASSWORD).\n' >&2
+        if [ -n "${PG_PASSWORD}" ]; then
+            printf 'e que a senha passada (--cred-file / SUPABASE_RESTORE_PG_PASSWORD) é a MESMA\n' >&2
+            printf 'que o 02 usou no POSTGRES_PASSWORD desta execução (CRED_FILE do result-file).\n' >&2
+        else
+            printf 'e passe --cred-file com o arquivo de credencial gerado pelo 02 (CRED_FILE\n' >&2
+            printf 'no result-file do 02) — sem senha fixa de contingência, o TCP exige a\n' >&2
+            printf 'credencial aleatória da própria execução.\n' >&2
+        fi
         docker exec "${CONTAINER}" rm -f /tmp/.pgpass-validacao >/dev/null 2>&1 || true
         exit 70
     fi
