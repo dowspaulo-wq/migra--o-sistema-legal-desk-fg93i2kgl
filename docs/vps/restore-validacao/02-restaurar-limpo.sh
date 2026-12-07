@@ -2,7 +2,21 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 2
 # Script: docs/vps/restore-validacao/02-restaurar-limpo.sh
-# Versão: v2.2.0
+# Versão: v2.3.0
+# v2.3.0 (0.0.720 — correção da FALHA REAL de 07/12/2026, exit 71):
+#   CÓPIA BINÁRIA DIRETA — a cópia de trabalho era criada com
+#   `gzip -c -d ORIGINAL | gzip -c > CÓPIA` e depois EXIGIDA byte-idêntica
+#   (SHA-256) ao ORIGINAL: o gzip recompactado embute mtime/nome no cabeçalho
+#   e NUNCA é byte-idêntico — o passo 02 SEMPRE abortava com 71 na execução
+#   real (falha reportada por Douglas). Agora a cópia é `cp` BINÁRIO DIRETO
+#   (nenhum byte transformado), para arquivo mktemp exclusivo (sem colisão),
+#   com umask 077 (cópia 0600). TODAS as validações permanecem OBRIGATÓRIAS:
+#   SHA-256 do original antes E depois do cp, gzip -t no original e na cópia,
+#   identidade SHA-256 cópia×original (COPY_SHA_OK) — qualquer divergência
+#   segue FATAL (exit 71) e o ORIGINAL jamais é escrito.
+#   hash DENTRO DO CONTÊINER — após o docker cp, sha256sum RODA NO CONTÊINER
+#   contra o SHA da cópia de trabalho: transferência corrompida/truncada
+#   ABORTA (exit 71) antes de qualquer restore.
 # v2.2.0 (0.0.718 — correções de runtime não detectáveis por bash -n):
 #   trap único — havia TRÊS traps EXIT que se sobrescreviam (rm da cópia,
 #   rm da rede, cleanup_on_fail): só o último ficava ativo e a cópia de
@@ -67,7 +81,7 @@ readonly SCRIPT_NAME="02-restaurar-limpo.sh"
 #     DIVERGÊNCIA = FALHA FATAL (era apenas aviso — copy_sha_ok vai ao result-file);
 #   - psql de papéis extras SEM -i nem stdin: chamada interativa com docker exec
 #     sem -i quebra execução automatizada; agora é -c com identificador validado.
-readonly SCRIPT_VERSION="v2.2.0"
+readonly SCRIPT_VERSION="v2.3.0"
 readonly IMAGE="supabase/postgres:15.8.1.085"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly HOST_PORT="${SUPABASE_RESTORE_PORT:-15433}"
@@ -92,7 +106,8 @@ usage() {
     printf '  --run-id ID        identificador exclusivo da execução (compõe o nome do log)\n'
     printf '  --out DIRETORIO    onde gravar log (default: ao lado do backup)\n'
     printf '  --result-file ARQ  grava nele LOG=…, PSQL_RC=…, ERROS_TOTAL=…,\n'
-    printf '                     ERROS_AMBIENTAIS=…, ERROS_NAO_CLASSIFICADAS=… (lido pelo 05)\n'
+    printf '                     ERROS_AMBIENTAIS=…, ERROS_NAO_CLASSIFICADAS=…,\n'
+    printf '                     COPY_SHA_OK=…, COPY_SHA=… (lido pelo 05)\n'
 }
 
 BACKUP_FILE=""
@@ -215,9 +230,18 @@ fi
 mkdir -p "${OUT_DIR}"
 chmod 700 "${OUT_DIR}" 2>/dev/null || true
 WORK_COPY="$(mktemp "${OUT_DIR}/.restore-copy-${STAMP}-XXXXXX.sql.gz")"
+# v2.3.0 — gzip -t no ORIGINAL antes da cópia (prova de integridade do original).
+gzip -t "${BACKUP_ABS}" || { printf 'ERRO: ORIGINAL falhou em gzip -t antes da cópia — abortando (o ORIGINAL não foi alterado).\n' "${BACKUP_ABS}" >&2; exit 71; }
 COPY_SHA="$(sha256sum "${BACKUP_ABS}" | awk '{print $1}')"
-printf 'Copiando backup para cópia de trabalho (o ORIGINAL não é tocado)...\n'
-gzip -c -d "${BACKUP_ABS}" | gzip -c > "${WORK_COPY}" || { printf 'ERRO: falha ao criar cópia de trabalho — o ORIGINAL não foi alterado.\n' >&2; exit 71; }
+printf 'Copiando backup para cópia de trabalho com cp BINÁRIO DIRETO (o ORIGINAL não é tocado; nenhum byte é transformado)...\n'
+# v2.3.0: cp binário direto — NÃO descompacta/recompacta (o gzip recompactado
+# embute mtime/nome no cabeçalho e NUNCA é byte-idêntico: foi a causa real do
+# exit 71 de 07/12/2026). Destino mktemp exclusivo; umask 077 ⇒ cópia 0600.
+if ! cp -- "${BACKUP_ABS}" "${WORK_COPY}"; then
+    printf 'ERRO: falha ao copiar (cp) o original para a cópia de trabalho — o ORIGINAL não foi alterado.\n' >&2
+    exit 71
+fi
+chmod 600 "${WORK_COPY}" 2>/dev/null || true
 COPY_SHA2="$(sha256sum "${BACKUP_ABS}" | awk '{print $1}')"
 [ "${COPY_SHA}" = "${COPY_SHA2}" ] || { printf 'ERRO: SHA-256 do ORIGINAL mudou durante a cópia (%s -> %s) — abortando.\n' "${COPY_SHA}" "${COPY_SHA2}" >&2; exit 71; }
 gzip -t "${WORK_COPY}" || { printf 'ERRO: cópia de trabalho falhou em gzip -t — abortando (o ORIGINAL não foi alterado).\n' >&2; exit 71; }
@@ -360,8 +384,16 @@ SQL
 
 printf '[4/6] Copiando a CÓPIA de trabalho do .sql.gz para dentro do contêiner (/tmp/backup.sql.gz)...\n'
 docker cp "${BACKUP_FILE}" "${CONTAINER}:/tmp/backup.sql.gz"
+# v2.3.0: prova de integridade DENTRO do contêiner — o hash é calculado NO
+# contêiner e confrontado com o SHA da cópia de trabalho: transferência
+# corrompida/truncada (docker cp) aborta ANTES de qualquer restore (exit 71).
+CONTAINER_SHA="$(docker exec "${CONTAINER}" sha256sum /tmp/backup.sql.gz | awk '{print $1}')"
+if [ "${CONTAINER_SHA}" != "${COPY_SHA}" ]; then
+    printf 'ERRO FATAL: SHA-256 do backup DENTRO do contêiner diverge da cópia de trabalho (%s vs %s) — transferência corrompida; abortando antes do restore (o ORIGINAL não foi alterado).\n' "${CONTAINER_SHA}" "${COPY_SHA}" >&2
+    exit 71
+fi
 docker exec "${CONTAINER}" gzip -t /tmp/backup.sql.gz
-printf '      integridade gzip dentro do contêiner: OK.\n'
+printf '      integridade gzip + SHA-256 dentro do contêiner: OK (idêntico à cópia de trabalho).\n'
 
 printf '[5/6] Restaurando como supabase_admin (ON_ERROR_STOP=0 — registra TODOS os erros)...\n'
 # fix 11: o pg_net não é necessário no restore e é explicitamente bloqueado:
