@@ -7,6 +7,12 @@
 # do dump (seções máquina --- FUNCOES-DUMP ---, --- RLS-DUMP --- e
 # --- SEQUENCIAS-DUMP ---), confrontadas com o destino pelo 03. v1.1.0 já
 # extraía COLUNAS (--- COLUNAS-DUMP ---) e PERMISSÕES (--- GRANTS-DUMP ---).
+# v2.1.1 (0.0.717): printf com formato iniciado por hífen corrigido — os
+# marcadores FIM-* passam o formato com printf -- (a execução real de
+# 07/12/2026 morreu com "printf: --: invalid option", o que também impediu
+# os marcadores FIM-* de sair no relatório e quebrou a extração do 03).
+# v2.1.1: CONFIDENCIALIDADE — linhas CREATE ROLE/ALTER ROLE saem com a
+# cláusula PASSWORD REDIGIDA; nenhuma credencial chega ao relatório.
 #
 # FINALIDADE: diagnóstico do arquivo de backup .sql.gz SEM abrir banco e SEM
 # restaurar nada. O caminho do arquivo é recebido como $1.
@@ -159,7 +165,11 @@ trap 'rm -f "${COL_TMP}" "${GRANT_TMP}"' EXIT
 
     # -- Papéis --------------------------------------------------------------------
     printf -- '--- Papéis (CREATE ROLE / ALTER ROLE) -------------------------------\n'
-    zcat "${BACKUP_ABS}" | grep -E '^(CREATE ROLE|ALTER ROLE)' | sort -u || printf '(nenhum)\n'
+    # v2.1.1: a cláusula PASSWORD é redigida antes de imprimir — o dump pode
+    # conter ALTER/CREATE ROLE ... PASSWORD '...' e isso NUNCA vai ao relatório.
+    zcat "${BACKUP_ABS}" | grep -E '^(CREATE ROLE|ALTER ROLE)' | sort -u \
+        | sed -E "s/(PASSWORD[[:space:]]+')([^']*)(')/\1[REDACTED]\3/Ig" \
+        || printf '(nenhum)\n'
     printf '\n'
     printf '>> Papéis citados no dump (apenas nomes):\n'
     zcat "${BACKUP_ABS}" | grep -oE '^CREATE ROLE [^;]+' | awk '{print $3}' | sort -u || true
@@ -217,7 +227,7 @@ trap 'rm -f "${COL_TMP}" "${GRANT_TMP}"' EXIT
     printf 'TOTAL de colunas extraídas             : %s\n' "$(grep -c '^COL|' "${COL_TMP}" || true)"
     printf '\n--- COLUNAS-DUMP ---\n'
     grep '^COL|' "${COL_TMP}" | sed 's/^COL|//' | sort || true
-    printf '--- FIM-COLUNAS-DUMP ---\n'
+    printf -- '--- FIM-COLUNAS-DUMP ---\n'
     printf '\n'
 
     # -- Permissões (GRANT ... ON TABLE) ----------------------------------------------
@@ -245,7 +255,7 @@ trap 'rm -f "${COL_TMP}" "${GRANT_TMP}"' EXIT
     printf 'Tabelas com GRANT no dump: %s\n' "$(cut -d'|' -f1 "${GRANT_TMP}" | sort -u | wc -l | tr -d ' ')"
     printf '\n--- GRANTS-DUMP ---\n'
     cut -d'|' -f1,2 "${GRANT_TMP}" | sort -u || true
-    printf '--- FIM-GRANTS-DUMP ---\n'
+    printf -- '--- FIM-GRANTS-DUMP ---\n'
     printf '\n'
     printf '>> As concessões completas (com privilégios) ficam neste relatório apenas\n'
     printf '>> como contagens; a seção máquina acima lista SOMENTE tabela e papel —\n'
@@ -258,7 +268,7 @@ trap 'rm -f "${COL_TMP}" "${GRANT_TMP}"' EXIT
     printf -- '--- FUNCOES-DUMP -----------------------------------------------------\n'
     zcat "${BACKUP_ABS}" | grep -oE '^CREATE (OR REPLACE )?FUNCTION [A-Za-z_"][^ (]+' \
         | sed -E 's/^CREATE (OR REPLACE )?FUNCTION //; s/"//g' | sort -u || true
-    printf '--- FIM-FUNCOES-DUMP ---\n'
+    printf -- '--- FIM-FUNCOES-DUMP ---\n'
     printf '\n'
 
     # -- RLS: políticas extraídas do dump --------------------------------------------
@@ -279,7 +289,7 @@ trap 'rm -f "${COL_TMP}" "${GRANT_TMP}"' EXIT
             if (t != "") print t " | " name " | " (cmd == "" ? "-" : cmd)
         }
     ' | sort -u || true
-    printf '--- FIM-RLS-DUMP ---\n'
+    printf -- '--- FIM-RLS-DUMP ---\n'
     printf '\n'
 
     # -- sequências extraídas do dump ---------------------------------------------------
@@ -288,7 +298,7 @@ trap 'rm -f "${COL_TMP}" "${GRANT_TMP}"' EXIT
     printf -- '--- SEQUENCIAS-DUMP --------------------------------------------------\n'
     zcat "${BACKUP_ABS}" | grep -oE '^CREATE SEQUENCE [A-Za-z_"][^ ;]+' \
         | sed -E 's/^CREATE SEQUENCE //; s/"//g' | sort -u || true
-    printf '--- FIM-SEQUENCIAS-DUMP ---\n'
+    printf -- '--- FIM-SEQUENCIAS-DUMP ---\n'
     printf '\n'
 
     # -- COPY (tabelas com dados) -------------------------------------------------------
