@@ -74,6 +74,11 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="02-restaurar-limpo.sh"
+# v2.4.0 (0.0.720 — pendência do usuário): COPY_SHA_OK só vale 1 com a prova
+# DENTRO do contêiner também confirmada (antes era marcado 1 logo após a cópia
+# de trabalho, antes do docker cp); a checagem interna compara explicitamente
+# com o SHA-256 da CÓPIA DE TRABALHO (não só do original) e, em divergência,
+# grava COPY_SHA_OK=0 no result-file antes de abortar (exit 71).
 # v2.2.0 (0.0.718): correções de runtime não detectáveis por bash -n:
 #   - trap ÚNICO e consistente (havia 3 traps EXIT que se sobrescreviam — só o
 #     último ficava ativo; a cópia de trabalho vazava e a rede órfã podia ficar);
@@ -81,7 +86,7 @@ readonly SCRIPT_NAME="02-restaurar-limpo.sh"
 #     DIVERGÊNCIA = FALHA FATAL (era apenas aviso — copy_sha_ok vai ao result-file);
 #   - psql de papéis extras SEM -i nem stdin: chamada interativa com docker exec
 #     sem -i quebra execução automatizada; agora é -c com identificador validado.
-readonly SCRIPT_VERSION="v2.3.0"
+readonly SCRIPT_VERSION="v2.4.0"
 readonly IMAGE="supabase/postgres:15.8.1.085"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly HOST_PORT="${SUPABASE_RESTORE_PORT:-15433}"
@@ -107,7 +112,9 @@ usage() {
     printf '  --out DIRETORIO    onde gravar log (default: ao lado do backup)\n'
     printf '  --result-file ARQ  grava nele LOG=…, PSQL_RC=…, ERROS_TOTAL=…,\n'
     printf '                     ERROS_AMBIENTAIS=…, ERROS_NAO_CLASSIFICADAS=…,\n'
-    printf '                     COPY_SHA_OK=…, COPY_SHA=… (lido pelo 05)\n'
+    printf '                     COPY_SHA_OK=…, COPY_SHA=… (lido pelo 05).\n'
+    printf '                     COPY_SHA_OK=1 só após SHA-256 conferido DENTRO do\n'
+    printf '                     contêiner; divergência grava 0 e aborta (exit 71)\n'
 }
 
 BACKUP_FILE=""
@@ -254,7 +261,8 @@ if [ "${COPY_FINAL_SHA}" != "${COPY_SHA}" ]; then
     rm -f "${WORK_COPY}" 2>/dev/null || true
     exit 71
 fi
-COPY_SHA_OK="1"
+# v2.4.0: COPY_SHA_OK continua 0 aqui — só vira 1 APÓS a prova de integridade
+# DENTRO do contêiner (abaixo), como exige o orquestrador (05).
 BACKUP_FILE="${WORK_COPY}"
 printf 'Cópia de trabalho: %s (byte-idêntica ao ORIGINAL)\n' "${WORK_COPY}"
 printf 'SHA-256 original: %s (inalterado)\n\n' "${COPY_SHA}"
@@ -387,12 +395,29 @@ docker cp "${BACKUP_FILE}" "${CONTAINER}:/tmp/backup.sql.gz"
 # v2.3.0: prova de integridade DENTRO do contêiner — o hash é calculado NO
 # contêiner e confrontado com o SHA da cópia de trabalho: transferência
 # corrompida/truncada (docker cp) aborta ANTES de qualquer restore (exit 71).
+# v2.4.0: o SHA calculado NO contêiner é confrontado com o SHA-256 da CÓPIA DE
+# TRABALHO (COPY_FINAL_SHA) — a prova é da TRANSFERÊNCIA para dentro do
+# contêiner, não só da cópia local. Divergência = falha fatal (exit 71) com
+# COPY_SHA_OK gravado como 0 no result-file (o 05 força NÃO COMPROVADO).
 CONTAINER_SHA="$(docker exec "${CONTAINER}" sha256sum /tmp/backup.sql.gz | awk '{print $1}')"
-if [ "${CONTAINER_SHA}" != "${COPY_SHA}" ]; then
-    printf 'ERRO FATAL: SHA-256 do backup DENTRO do contêiner diverge da cópia de trabalho (%s vs %s) — transferência corrompida; abortando antes do restore (o ORIGINAL não foi alterado).\n' "${CONTAINER_SHA}" "${COPY_SHA}" >&2
+if [ "${CONTAINER_SHA}" != "${COPY_FINAL_SHA}" ]; then
+    printf 'ERRO FATAL: SHA-256 do backup DENTRO do contêiner diverge da cópia de trabalho (%s vs %s) — transferência corrompida; abortando antes do restore (o ORIGINAL não foi alterado).\n' "${CONTAINER_SHA}" "${COPY_FINAL_SHA}" >&2
+    if [ -n "${RES_FILE}" ]; then
+        {
+            printf 'LOG=%s\n' "${LOG_FILE}"
+            printf 'PSQL_RC=\n'
+            printf 'ERROS_TOTAL=\n'
+            printf 'ERROS_AMBIENTAIS=\n'
+            printf 'ERROS_NAO_CLASSIFICADAS=\n'
+            printf 'COPY_SHA_OK=0\n'
+            printf 'COPY_SHA=%s\n' "${COPY_FINAL_SHA}"
+        } > "${RES_FILE}" 2>/dev/null || true
+        chmod 600 "${RES_FILE}" 2>/dev/null || true
+    fi
     exit 71
 fi
 docker exec "${CONTAINER}" gzip -t /tmp/backup.sql.gz
+COPY_SHA_OK="1"
 printf '      integridade gzip + SHA-256 dentro do contêiner: OK (idêntico à cópia de trabalho).\n'
 
 printf '[5/6] Restaurando como supabase_admin (ON_ERROR_STOP=0 — registra TODOS os erros)...\n'
@@ -483,7 +508,7 @@ if [ -n "${RES_FILE}" ]; then
         # ORIGINAL (SHA-256 conferido). O 05 EXIGE COPY_SHA_OK=1 — ausência ou
         # outro valor força NÃO COMPROVADO.
         printf 'COPY_SHA_OK=%s\n' "${COPY_SHA_OK}"
-        printf 'COPY_SHA=%s\n' "${COPY_SHA}"
+        printf 'COPY_SHA=%s\n' "${COPY_FINAL_SHA}"
     } > "${RES_FILE}"
     chmod 600 "${RES_FILE}" 2>/dev/null || true
     printf '      resumo classificado gravado em: %s\n' "${RES_FILE}"
