@@ -2,8 +2,12 @@
 # ==============================================================================
 # DPSjur — KIT DE AUDITORIA DE RESTAURAÇÃO · PASSO 6 (download do backup)
 # Script: docs/vps/restore-validacao/06-baixar-backup-vps.sh
-# Versão: v2.0.0 (corrige prefixo, SHA-256 remoto×local, estabilidade remota,
+# Versão: v2.1.0 (corrige prefixo, SHA-256 remoto×local, estabilidade remota,
 #                mktemp sem sobrescrita e diagnóstico SSH)
+# v2.1.0: o script aceita --run-id (identificador exclusivo da execução) e
+#         --result-file (caminho explícito onde grava o resultado). O backup
+#         publicado ganha o run-id no nome, e o resultado (BACKUP_PUBLISHED=…)
+#         é consumido pelo 05 — nenhum `ls -1t`/“mais recente” escolhe artefato.
 #
 # FINALIDADE: baixar o backup MAIS RECENTE (sbjur_backup_*.sql.gz) da VPS para
 # o DIRETÓRIO PRIVADO FORA DO REPO (~/dpsjur-auditoria/backups, 0700), SEM
@@ -39,8 +43,15 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="06-baixar-backup-vps.sh"
-readonly SCRIPT_VERSION="v2.0.0"
+readonly SCRIPT_VERSION="v2.1.0"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# v2.1.0 — vínculo com a execução corrente: --run-id (identificador exclusivo
+# da execução do 05) passa a compor o nome do arquivo publicado, e o CAMINHO
+# EXPLÍCITO do publicado é gravado em --result-file (chave BACKUP_PUBLISHED=…),
+# consumido pelo 05. Nenhum "mais recente"/ls local escolhe artefato.
+RUN_ID=""
+RESULT_FILE=""
 
 # fix 1: prefixo efetivamente usado pela rotina de backup da VPS (docs/backup-fase6/01-instalar-backup.sh:393)
 readonly BACKUP_PREFIX="sbjur_backup_"
@@ -55,6 +66,9 @@ usage() {
     printf '\nOpções:\n'
     printf '  USUARIO@HOST[:PORTA]  destino SSH (default: root@2.25.181.69:22)\n'
     printf '  --dest DIRETORIO      onde publicar (default: ~/dpsjur-auditoria/backups)\n'
+    printf '  --run-id ID           identificador exclusivo da execução (propagado ao\n'
+    printf '                        nome do arquivo publicado — evita colisão/reatribuição)\n'
+    printf '  --result-file ARQ     grava nele BACKUP_PUBLISHED=<caminho> do publicado\n'
     printf '  --help                esta ajuda\n'
     printf '\nCódigos de saída: 0 ok · 64 uso · 65 ssh · 66 sem backup · 67 gzip/hash · 68 disco · 69 deps\n'
 }
@@ -68,6 +82,8 @@ DEST_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --dest)  shift; DEST_DIR="${1:?--dest requer um diretório}" ;;
+        --run-id) shift; RUN_ID="${1:?--run-id requer um identificador}" ;;
+        --result-file) shift; RESULT_FILE="${1:?--result-file requer um caminho}" ;;
         --help|-h) usage; exit 0 ;;
         *:*)
             if [ "${HOST}" = "root@2.25.181.69" ] && [ -z "${DEST_DIR}" ] && [ "${1#*:}" != "$1" ] && [[ ! "$1" =~ ^-- ]]; then
@@ -89,6 +105,13 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+# run-id: quando informado, valida formato seguro para compor nomes de arquivo
+if [ -n "${RUN_ID}" ]; then
+    case "${RUN_ID}" in
+        ''|*[!A-Za-z0-9_-]*) fail "run-id inválido (use [A-Za-z0-9_-]): ${RUN_ID}" 64 ;;
+    esac
+fi
 
 # fix 2: diretório privado FORA do repo, 0700
 # shellcheck disable=SC1091
@@ -177,10 +200,20 @@ if [ "${LOCAL_SHA}" != "${REMOTE_SHA_AFTER}" ]; then
     fail "SHA-256 divergente: remoto=${REMOTE_SHA_AFTER} ≠ local=${LOCAL_SHA} — download corrompido; nada foi publicado" 67
 fi
 
-# fix 4: publicação SÓ depois de validado; nome definitivo nunca sobrescreve
+# fix 4: publicação SÓ depois de validado; nome definitivo nunca sobrescreve.
+# v2.1.0: com --run-id, o publicado ganha o ID da execução no nome — o arquivo
+# pertence inequivocamente a ESTA execução (nenhum artefato de outra execução
+# pode ser confundido, e a colisão de nome entre execuções fica impossível).
 BASE_NAME="$(basename "${REMOTE_PATH}")"
+if [ -n "${RUN_ID}" ]; then
+    BASE_NAME="${BASE_NAME%.sql.gz}-run-${RUN_ID}.sql.gz"
+fi
 FINAL_PATH="${DEST_DIR}/${BASE_NAME}"
 if [ -e "${FINAL_PATH}" ]; then
+    if [ -n "${RUN_ID}" ]; then
+        # com run-id no nome, a colisão é bug: aborta, nunca reutiliza
+        fail "colisão inesperada: já existe ${FINAL_PATH} — abortando (o run-id deve ser exclusivo por execução)" 67
+    fi
     EXISTING_SHA="$(sha256sum "${FINAL_PATH}" | awk '{print $1}')"
     if [ "${EXISTING_SHA}" = "${LOCAL_SHA}" ]; then
         printf 'Backup idêntico já publicado em %s — nada a fazer (nenhuma sobrescrita).\n' "${FINAL_PATH}"
@@ -196,12 +229,19 @@ trap - EXIT
 printf '%s  %s\n' "${LOCAL_SHA}" "${BASE_NAME}" > "${FINAL_PATH}.sha256"
 chmod 600 "${FINAL_PATH}" "${FINAL_PATH}.sha256"
 
+# v2.1.0: resultado EXPLÍCITO para o orquestrador (sem ls, sem adivinhação)
+if [ -n "${RESULT_FILE}" ]; then
+    printf 'BACKUP_PUBLISHED=%s\n' "${FINAL_PATH}" > "${RESULT_FILE}"
+    chmod 600 "${RESULT_FILE}" 2>/dev/null || true
+fi
+
 printf '\n=================================================================\n'
 printf 'SHA-256 remoto (antes) : %s\n' "${REMOTE_SHA_BEFORE}"
 printf 'SHA-256 remoto (depois): %s\n' "${REMOTE_SHA_AFTER}"
 printf 'SHA-256 local          : %s\n' "${LOCAL_SHA}"
 printf 'Estabilidade remota    : OK (antes = depois; mtime estável)\n'
 printf 'Integridade gzip -t    : OK\n'
+printf 'Execução (run-id)      : %s\n' "${RUN_ID:-não informado}"
 printf 'Publicado em           : %s (0600, fora do Git)\n' "${FINAL_PATH}"
 printf '=================================================================\n'
 # Nada após a publicação (códigos: 0 ok · 64 uso · 65 ssh · 66 sem backup ·

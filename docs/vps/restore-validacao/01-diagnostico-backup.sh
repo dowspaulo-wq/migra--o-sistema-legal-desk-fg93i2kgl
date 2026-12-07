@@ -43,22 +43,26 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="01-diagnostico-backup.sh"
-readonly SCRIPT_VERSION="v2.0.0"
+readonly SCRIPT_VERSION="v2.1.0"
 
 usage() {
-    printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [--out DIRETORIO_DE_SAIDA]\n' "${SCRIPT_NAME}"
+    printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [--out DIRETORIO_DE_SAIDA] [--run-id ID]\n' "${SCRIPT_NAME}"
     printf '\nDiagnóstico SOMENTE LEITURA do .sql.gz (sem banco, sem restauração).\n'
     printf '  CAMINHO_DO_BACKUP.sql.gz   arquivo de backup (caminho relativo ou absoluto;\n'
     printf '                             ex.: ./sbjur_backup_2026-11-11_030001.sql.gz)\n'
     printf '  --out DIRETORIO            onde gravar o relatório (padrão: ao lado do .sql.gz)\n'
+    printf '  --run-id ID                identificador exclusivo da execução (compõe o nome\n'
+    printf '                             do relatório — evita colisão entre execuções)\n'
 }
 
 BACKUP_FILE=""
 OUT_DIR=""
+RUN_ID=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --out)    shift; OUT_DIR="${1:?--out requer um diretório}" ;;
+        --run-id) shift; RUN_ID="${1:?--run-id requer um identificador}" ;;
         --help|-h) usage; exit 0 ;;
         -*)       printf 'Argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 64 ;;
         *)
@@ -77,6 +81,12 @@ if [ -z "${BACKUP_FILE}" ]; then
     usage >&2
     exit 64
 fi
+# run-id: quando informado, valida formato seguro para compor nomes de arquivo
+if [ -n "${RUN_ID}" ]; then
+    case "${RUN_ID}" in
+        ''|*[!A-Za-z0-9_-]*) printf 'ERRO: run-id inválido (use [A-Za-z0-9_-]): %s\n' "${RUN_ID}" >&2; exit 64 ;;
+    esac
+fi
 
 if [ ! -f "${BACKUP_FILE}" ]; then
     printf 'ERRO: arquivo não encontrado: %s\n' "${BACKUP_FILE}" >&2
@@ -91,9 +101,16 @@ fi
 mkdir -p "${OUT_DIR}"
 
 STAMP="$(date +%Y-%m-%d_%H%M%S)"
-REPORT="${OUT_DIR}/diagnostico-backup-${STAMP}.txt"
-COL_TMP="${OUT_DIR}/.colunas-dump-${STAMP}.tmp"
-GRANT_TMP="${OUT_DIR}/.grants-dump-${STAMP}.tmp"
+# v2.1.0: com --run-id, o relatório (e os temporários) levam o ID da execução no
+# nome — o 05 lê o caminho EXPLÍCITO desta execução, nunca o "mais novo".
+if [ -n "${RUN_ID}" ]; then
+    ARTIFACT_TAG="run-${RUN_ID}"
+else
+    ARTIFACT_TAG="${STAMP}"
+fi
+REPORT="${OUT_DIR}/diagnostico-backup-${ARTIFACT_TAG}.txt"
+COL_TMP="${OUT_DIR}/.colunas-dump-${ARTIFACT_TAG}.tmp"
+GRANT_TMP="${OUT_DIR}/.grants-dump-${ARTIFACT_TAG}.tmp"
 trap 'rm -f "${COL_TMP}" "${GRANT_TMP}"' EXIT
 
 # ------------------------------------------------------------------------------

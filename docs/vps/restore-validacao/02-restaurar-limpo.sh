@@ -45,7 +45,7 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="02-restaurar-limpo.sh"
-readonly SCRIPT_VERSION="v2.0.0"
+readonly SCRIPT_VERSION="v2.1.0"
 readonly IMAGE="supabase/postgres:15.8.1.085"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly HOST_PORT="${SUPABASE_RESTORE_PORT:-15433}"
@@ -57,17 +57,31 @@ readonly PG_PASSWORD="${SUPABASE_RESTORE_PG_PASSWORD:-restore-local-only-NAO-pro
 # e postgres são criados sempre; aqui vêm os demais (idempotente no passo prepare).
 OWNERS_EXTRA="${SUPABASE_RESTORE_OWNERS:-}"
 
+# v2.1.0 — vínculo com a execução corrente: --run-id compõe o nome do LOG e o
+# resumo classificado vai para --result-file (caminho explícito, lido pelo 05).
+RUN_ID=""
+RES_FILE=""
+
 usage() {
-    printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [NOME_DO_CONTAINER]\n' "${SCRIPT_NAME}"
+    printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [NOME_DO_CONTAINER] [--run-id ID] [--out DIR] [--result-file ARQ]\n' "${SCRIPT_NAME}"
     printf '\nCria contêiner NOVO (%s) e restaura como supabase_admin com ON_ERROR_STOP=0.\n' "${DEFAULT_CONTAINER}"
     printf 'Não toca em contêineres existentes, VPS ou produção.\n'
+    printf '\nOpções:\n'
+    printf '  --run-id ID        identificador exclusivo da execução (compõe o nome do log)\n'
+    printf '  --out DIRETORIO    onde gravar log (default: ao lado do backup)\n'
+    printf '  --result-file ARQ  grava nele LOG=…, PSQL_RC=…, ERROS_TOTAL=…,\n'
+    printf '                     ERROS_AMBIENTAIS=…, ERROS_NAO_CLASSIFICADAS=… (lido pelo 05)\n'
 }
 
 BACKUP_FILE=""
 CONTAINER="${DEFAULT_CONTAINER}"
+OUT_DIR_OPT=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --run-id) shift; RUN_ID="${1:?--run-id requer um identificador}" ;;
+        --out) shift; OUT_DIR_OPT="${1:?--out requer um diretório}" ;;
+        --result-file) shift; RES_FILE="${1:?--result-file requer um caminho}" ;;
         --help|-h) usage; exit 0 ;;
         -*)        printf 'Argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 64 ;;
         *)
@@ -91,6 +105,12 @@ fi
 if [ ! -f "${BACKUP_FILE}" ]; then
     printf 'ERRO: arquivo não encontrado: %s\n' "${BACKUP_FILE}" >&2
     exit 66
+fi
+# run-id: quando informado, valida formato seguro para compor nomes de arquivo
+if [ -n "${RUN_ID}" ]; then
+    case "${RUN_ID}" in
+        ''|*[!A-Za-z0-9_-]*) printf 'ERRO: run-id inválido (use [A-Za-z0-9_-]): %s\n' "${RUN_ID}" >&2; exit 64 ;;
+    esac
 fi
 
 require_cmd() {
@@ -141,7 +161,13 @@ fi
 BACKUP_FILE="${WORK_COPY}"
 printf 'Cópia de trabalho: %s\n' "${WORK_COPY}"
 printf 'SHA-256 original: %s (inalterado)\n\n' "${COPY_SHA}"
-LOG_FILE="${OUT_DIR}/restauracao-${CONTAINER}-${STAMP}.log"
+# v2.1.0: o log da restauração leva o RUN_ID (quando informado) no nome —
+# nenhum artefato desta execução colide com, ou é confundido por, outra execução.
+if [ -n "${RUN_ID}" ]; then
+    LOG_FILE="${OUT_DIR}/restauracao-${CONTAINER}-run-${RUN_ID}.log"
+else
+    LOG_FILE="${OUT_DIR}/restauracao-${CONTAINER}-${STAMP}.log"
+fi
 
 printf '=================================================================\n'
 printf 'RESTAURAÇÃO LIMPA — %s %s\n' "${SCRIPT_NAME}" "${SCRIPT_VERSION}"
@@ -311,6 +337,49 @@ printf '      linhas de erro no log: %s\n' "${ERROR_COUNT}"
 # leva só contagens e nomes de etapa.
 printf '      (mensagens de erro completas ficam só no log, sem eco no console)\n'
 
+# ------------------------------------------------------------------------------
+# v2.1.0 — CLASSIFICAÇÃO DOS ERROS EFETIVOS (o psql roda com ON_ERROR_STOP=0 e
+# RETORNA 0 MESMO COM ERROS: o código de saída sozinho NÃO prova restauração
+# limpa). Cada linha de erro é classificada pela lib (classify_error), e os
+# CONTADORES vão para --result-file, consumido pelo 05 no veredito:
+#   ERROS_TOTAL, ERROS_AMBIENTAIS, ERROS_NAO_CLASSIFICADAS (e LOG=, PSQL_RC=).
+# Só a CAUSA CLASSIFICADA sai no console/result-file — nunca a mensagem SQL
+# bruta, valores de registros ou credenciais (fix 7).
+# ------------------------------------------------------------------------------
+if [ ! -s "${LOG_FILE}" ]; then
+    printf 'ERRO: o log da restauração está ausente ou vazio (%s) — sem prova, abortando.\n' "${LOG_FILE}" >&2
+    exit 71
+fi
+ERROS_TOTAL=0
+ERROS_AMB=0
+ERROS_NCL=0
+while IFS= read -r ERR_LINE; do
+    ERROS_TOTAL=$((ERROS_TOTAL + 1))
+    CAUSE="$(classify_error "${ERR_LINE}" || true)"
+    if [ -n "${CAUSE}" ]; then
+        ERROS_AMB=$((ERROS_AMB + 1))
+    else
+        ERROS_NCL=$((ERROS_NCL + 1))
+        printf '      erro NÃO CLASSIFICADO #%s (causa indevida/SQLSTATE no log; só a contagem vai ao relatório)\n' "${ERROS_NCL}"
+    fi
+done < <(grep -E '^(psql:|ERRO|ERROR)' "${LOG_FILE}" || true)
+printf '      erros: total=%s ambientais(classificados)=%s não classificados=%s\n' "${ERROS_TOTAL}" "${ERROS_AMB}" "${ERROS_NCL}"
+
+# v2.1.0: result-file EXPLÍCITO (lido pelo 05 no passo F) — LOG, PSQL_RC e
+# contadores classificados. Sem este arquivo legível, o 05 NUNCA dá veredito
+# positivo (evidência ausente/inválida = NÃO COMPROVADO).
+if [ -n "${RES_FILE}" ]; then
+    {
+        printf 'LOG=%s\n' "${LOG_FILE}"
+        printf 'PSQL_RC=%s\n' "${PSQL_RC}"
+        printf 'ERROS_TOTAL=%s\n' "${ERROS_TOTAL}"
+        printf 'ERROS_AMBIENTAIS=%s\n' "${ERROS_AMB}"
+        printf 'ERROS_NAO_CLASSIFICADAS=%s\n' "${ERROS_NCL}"
+    } > "${RES_FILE}"
+    chmod 600 "${RES_FILE}" 2>/dev/null || true
+    printf '      resumo classificado gravado em: %s\n' "${RES_FILE}"
+fi
+
 # Remover .pgpass interno e o dump copiado (higiene; dump original no host intacto)
 docker exec "${CONTAINER}" rm -f /tmp/.pgpass-restore >/dev/null 2>&1 || true
 # NOTA: /tmp/backup.sql.gz é mantido dentro do contêiner para o passo 03 poder
@@ -338,7 +407,8 @@ printf '\n=================================================================\n'
 printf 'RESTAURAÇÃO FINALIZADA (código psql: %s).\n' "${PSQL_RC}"
 printf 'Contêiner      : %s (preservado para o passo 03)\n' "${CONTAINER}"
 printf 'Log completo   : %s\n' "${LOG_FILE}"
-printf 'Erros no log   : %s\n' "${ERROR_COUNT}"
+printf 'Erros no log   : %s (total=%s ambientais=%s não classificados=%s)\n' "${ERROR_COUNT}" "${ERROS_TOTAL}" "${ERROS_AMB}" "${ERROS_NCL}"
+printf 'Execução (run) : %s\n' "${RUN_ID:-não informado}"
 printf 'Próximo passo  : ./03-validar-restauracao.sh %s\n' "${CONTAINER}"
 printf 'Rede isolada   : %s (contêiner sem saída para a internet; fix 11)\n' "${NET_NAME}"
 printf 'pg_net         : bloqueado explicitamente no restore (fix 11)\n'

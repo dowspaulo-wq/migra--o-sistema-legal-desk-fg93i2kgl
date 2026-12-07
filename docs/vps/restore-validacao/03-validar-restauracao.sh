@@ -9,7 +9,7 @@
 #
 #   ./03-validar-restauracao.sh dpsjur-restore-final \
 #       [--diagnostico caminho/do/diagnostico-backup-*.txt] \
-#       [--out DIRETORIO_DE_SAIDA]
+#       [--out DIRETORIO_DE_SAIDA] [--run-id ID] [--incompletudes ARQUIVO]
 #
 # O que é verificado (TUDO SOMENTE LEITURA — SELECT e catálogo; nenhum INSERT/
 # UPDATE/DELETE/DDL; nenhum backup tocado; nenhuma VPS):
@@ -63,23 +63,29 @@ readonly SQL_EXCLUDE_SCHEMA="nspname NOT LIKE 'pg\_%' AND nspname <> 'informatio
 readonly SQL_EXCLUDE_TABLESCHEMA="schemaname NOT LIKE 'pg\_%' AND schemaname <> 'information_schema'"
 
 usage() {
-    printf 'Uso: %s NOME_DO_CONTAINER [--diagnostico ARQUIVO] [--out DIRETORIO]\n' "${SCRIPT_NAME}"
+    printf 'Uso: %s NOME_DO_CONTAINER [--diagnostico ARQUIVO] [--out DIRETORIO] [--run-id ID] [--incompletudes ARQUIVO]\n' "${SCRIPT_NAME}"
     printf '\nValidação SOMENTE LEITURA do banco restaurado (passo 02). Grava log + resumo em arquivo.\n'
     printf '  NOME_DO_CONTAINER  contêiner criado pelo passo 02 (default: %s)\n' "${DEFAULT_CONTAINER}"
     printf '  --diagnostico      relatório do passo 01 (diagnostico-backup-*.txt) — habilita comparação\n'
     printf '  --out DIRETORIO    onde gravar o relatório (padrão: mesmo diretório do diagnóstico, se informado)\n'
+    printf '  --run-id ID        identificador exclusivo da execução (compõe os nomes de arquivo)\n'
+    printf '  --incompletudes ARQ  grava as incompletudes neste caminho EXPLÍCITO (lido pelo 05)\n'
 }
 
 CONTAINER=""
 DIAGNOSTICO=""
 OUT_DIR=""
+RUN_ID=""
+INCOMP_FILE=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --diagnostico) shift; DIAGNOSTICO="${1:?--diagnostico requer um arquivo}" ;;
-        --out)         shift; OUT_DIR="${1:?--out requer um diretório}" ;;
-        --help|-h)     usage; exit 0 ;;
-        -*)            printf 'Argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 64 ;;
+        --diagnostico)   shift; DIAGNOSTICO="${1:?--diagnostico requer um arquivo}" ;;
+        --out)           shift; OUT_DIR="${1:?--out requer um diretório}" ;;
+        --run-id)        shift; RUN_ID="${1:?--run-id requer um identificador}" ;;
+        --incompletudes) shift; INCOMP_FILE="${1:?--incompletudes requer um caminho}" ;;
+        --help|-h)       usage; exit 0 ;;
+        -*)              printf 'Argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 64 ;;
         *)
             if [ -z "${CONTAINER}" ]; then
                 CONTAINER="$1"
@@ -102,10 +108,22 @@ if [ -z "${OUT_DIR}" ]; then
 fi
 mkdir -p "${OUT_DIR}"
 
+# v2.1.0: com --run-id, TODOS os artefatos desta execução levam o ID no nome —
+# o 05 lê o caminho EXPLÍCITO desta execução, nunca o "mais novo" (ls -1t banido).
 STAMP="$(date +%Y-%m-%d_%H%M%S)"
-REPORT="${OUT_DIR}/validacao-restauracao-${CONTAINER}-${STAMP}.txt"
-REPORT_DIF="${OUT_DIR}/diferencas-comparacao-${CONTAINER}-${STAMP}.txt"
-TLIST="${OUT_DIR}/.tabelas-${CONTAINER}-${STAMP}.tmp"
+if [ -n "${RUN_ID}" ]; then
+    case "${RUN_ID}" in
+        ''|*[!A-Za-z0-9_-]*) printf 'ERRO: run-id inválido (use [A-Za-z0-9_-]): %s\n' "${RUN_ID}" >&2; exit 64 ;;
+    esac
+fi
+if [ -n "${RUN_ID}" ]; then
+    ARTIFACT_TAG="run-${RUN_ID}"
+else
+    ARTIFACT_TAG="${STAMP}"
+fi
+REPORT="${OUT_DIR}/validacao-restauracao-${CONTAINER}-${ARTIFACT_TAG}.txt"
+REPORT_DIF="${OUT_DIR}/diferencas-comparacao-${CONTAINER}-${ARTIFACT_TAG}.txt"
+TLIST="${OUT_DIR}/.tabelas-${CONTAINER}-${ARTIFACT_TAG}.tmp"
 mkdir -p "${OUT_DIR}"
 chmod 700 "${OUT_DIR}" 2>/dev/null || true
 
@@ -567,14 +585,27 @@ EXT_MISSING="${EXT_MISSING:-0}"
 FUNCOES_MISSING="${FUNCOES_MISSING:-0}"
 RLS_MISSING="${RLS_MISSING:-0}"
 SEQUENCIAS_MISSING="${SEQUENCIAS_MISSING:-0}"
-rm -f "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
-printf 'TABELAS_MISSING=%s\n' "${TABELAS_MISSING}" > "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
-printf 'COLUNAS_MISSING=%s\n' "${COLUNAS_MISSING:-0}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
-printf 'GRANTS_MISSING=%s\n' "${GRANTS_MISSING:-0}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
-printf 'EXT_MISSING=%s\n' "${EXT_MISSING}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
-printf 'FUNCOES_MISSING=%s\n' "${FUNCOES_MISSING}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
-printf 'RLS_MISSING=%s\n' "${RLS_MISSING}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
-printf 'SEQUENCIAS_MISSING=%s\n' "${SEQUENCIAS_MISSING}" >> "${OUT_DIR}/.incompletudes-${CONTAINER}-${STAMP}.tmp"
+# v2.1.0: o arquivo de incompletudes vai para o caminho EXPLÍCITO passado pelo
+# 05 (--incompletudes); sem a flag, usa o nome com o ARTIFACT_TAG da execução.
+if [ -z "${INCOMP_FILE}" ]; then
+    INCOMP_FILE="${OUT_DIR}/.incompletudes-${CONTAINER}-${ARTIFACT_TAG}.tmp"
+fi
+# Cabeçalho de integridade: marca que a COMPARAÇÃO rodou e quantos conjuntos
+# foram confrontados (o 05 confere COMPARACAO_RODOU=1 e COMPARACAO_CONJUNTOS=5;
+# sem comparação real, o veredito NÃO pode ser RECUPERÁVEL).
+{
+    printf 'COMPARACAO_RODOU=%s\n' "${COMPARADO:-0}"
+    printf 'COMPARACAO_CONJUNTOS=%s\n' "$([ "${COMPARADO:-0}" = "1" ] && echo 5 || echo 0)"
+    printf 'TABELAS_MISSING=%s\n' "${TABELAS_MISSING}"
+    printf 'COLUNAS_MISSING=%s\n' "${COLUNAS_MISSING:-0}"
+    printf 'GRANTS_MISSING=%s\n' "${GRANTS_MISSING:-0}"
+    printf 'EXT_MISSING=%s\n' "${EXT_MISSING}"
+    printf 'FUNCOES_MISSING=%s\n' "${FUNCOES_MISSING}"
+    printf 'RLS_MISSING=%s\n' "${RLS_MISSING}"
+    printf 'SEQUENCIAS_MISSING=%s\n' "${SEQUENCIAS_MISSING}"
+} > "${INCOMP_FILE}"
+chmod 600 "${INCOMP_FILE}" 2>/dev/null || true
+printf 'Incompletudes gravadas em: %s\n' "${INCOMP_FILE}"
 if [ "${TABELAS_MISSING}" -ne 0 ] || [ "${EXT_MISSING}" -ne 0 ] || [ "${COLUNAS_MISSING:-0}" -ne 0 ] || [ "${GRANTS_MISSING:-0}" -ne 0 ] \
     || [ "${FUNCOES_MISSING}" -ne 0 ] || [ "${RLS_MISSING}" -ne 0 ] || [ "${SEQUENCIAS_MISSING}" -ne 0 ]; then
     printf '\nAVISO: há INCOMPLETUDES (tabelas=%s colunas=%s permissões=%s extensões=%s funções=%s rls=%s sequências=%s).\n' \
@@ -583,5 +614,6 @@ if [ "${TABELAS_MISSING}" -ne 0 ] || [ "${EXT_MISSING}" -ne 0 ] || [ "${COLUNAS_
     printf 'Qualquer veredito positivo é PROIBIDO sem explicação registrada de cada linha AUSENTE.\n'
 fi
 
+printf 'Execução (run) : %s\n' "${RUN_ID:-não informado}"
 printf 'COPIE O CONTEÚDO DESTE ARQUIVO E COLE DE VOLTA NO CHAT para análise.\n'
 printf 'Nada foi modificado no banco (somente leitura) e nenhum backup foi tocado.\n'
