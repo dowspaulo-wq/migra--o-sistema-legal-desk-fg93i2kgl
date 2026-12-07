@@ -2,7 +2,7 @@
 # ==============================================================================
 # DPSjur — KIT DE AUDITORIA DE RESTAURAÇÃO · BIBLIOTECA DE GUARDAS COMPARTILHADA
 # Arquivo: docs/vps/restore-validacao/lib-guardas.sh
-# Versão: v1.0.0
+# Versão: v1.1.0
 #
 # FINALIDADE: funções de guarda usadas pelos passos 02, 03 e 05 (e por qualquer
 # outro script do kit) — MESMA regra em todos: endpoint Docker da lista fixa
@@ -38,14 +38,17 @@ assert_docker_endpoint_allowed() {
 docker_guard() {
     # Resolve o endpoint do Docker e decide INEQUIVOCAMENTE. Sem endpoint
     # determinável, ou com endpoint fora da lista fixa: aborta (exit 70).
+    # v1.1.0 (correção reportada em execução real): o caso "nem DOCKER_HOST nem
+    # contexto dizem nada" NÃO mais aceita o socket padrão por padrão — sem
+    # confirmação inequívoca do endpoint ATIVO, o kit ABORTA com instrução.
     local HOST_ENV="${DOCKER_HOST:-}"
     local EP_CTX=""
     EP_CTX="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
-    # Se nem DOCKER_HOST nem contexto dizem nada, o default do cli é o socket
-    # Unix padrão — que ESTÁ na lista fixa.
     if [ -z "${HOST_ENV}" ] && [ -z "${EP_CTX}" ]; then
-        printf '%s' "${DOCKER_ALLOWED_ENDPOINTS%% *}"
-        return 0
+        printf 'ERRO: não foi possível determinar o endpoint ATIVO do Docker (nem\n' >&2
+        printf 'DOCKER_HOST nem docker context respondem) — o kit não aceita endpoint por\n' >&2
+        printf 'padrão. Verifique a instalação do Docker (docker context ls) e rode novamente.\n' >&2
+        exit 70
     fi
     # Se DOCKER_HOST e contexto divergem, NÃO é inequívoco: aborta.
     if [ -n "${HOST_ENV}" ] && [ -n "${EP_CTX}" ] && [ "${HOST_ENV}" != "${EP_CTX}" ]; then
@@ -174,7 +177,7 @@ ssh_auth_diagnose() {
     fi
     printf 'SSH: testando autenticação por chave (BatchMode=yes; nunca senha; verificação de identidade do servidor preservada)...\n'
     local RC=0
-    ssh -p "${PORT}" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=ask "${HOST}" 'true' >/dev/null 2>&1 || RC=$?
+    ssh -p "${PORT}" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes "${HOST}" 'true' >/dev/null 2>&1 || RC=$?
     if [ "${RC}" -eq 0 ]; then
         printf 'SSH: OK — chave aceita pela VPS (nenhuma senha foi usada).\n'
         return 0

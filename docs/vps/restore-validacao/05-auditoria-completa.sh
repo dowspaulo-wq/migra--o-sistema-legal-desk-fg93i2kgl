@@ -69,7 +69,10 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="05-auditoria-completa.sh"
-readonly SCRIPT_VERSION="v2.1.0"
+# v2.1.1: interface com o 01 corrigida — o 01 grava
+# diagnostico-backup-run-<RUN_ID>.txt (o 05 esperava o nome sem "run-", e
+# abortaria com "relatório ausente" mesmo com o 01 bem-sucedido).
+readonly SCRIPT_VERSION="v2.1.1"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly DEFAULT_VPS_HOST="root@2.25.181.69"
 
@@ -226,12 +229,12 @@ note "A espaço/diretório: OK (${PRIVATE_DIR})"
 printf '\nA.4 autenticação SSH...\n'
 if [ "${SKIP_DOWNLOAD}" = "0" ]; then
     SSH_PORT="${VPS_HOST#*:}"
-    if [ "${SSH_PORT}" != "${VPS_HOST}" ]; then
-        SSH_HOSTONLY="${VPS_HOST%:*}"
-    else
-        SSH_PORT="22"; SSH_HOSTONLY="${VPS_HOST}"
+    if [ "${SSH_PORT}" = "${VPS_HOST}" ]; then
+        SSH_PORT="22"
     fi
-    if ! ssh_auth_diagnose "${SSH_HOSTONLY}" "${SSH_PORT}"; then
+    # v2.1.1: a função recebe USUÁRIO@HOST INTEIRO (ela mesma faz o ssh) —
+    # passar só o host fazia o ssh autenticar como o usuário do WSL e não root@.
+    if ! ssh_auth_diagnose "${VPS_HOST}" "${SSH_PORT}"; then
         printf 'ERRO: autenticação SSH por chave falhou — siga as instruções acima.\n' >&2
         printf 'O kit NÃO lê senhas, NÃO altera a VPS e NUNCA desliga a verificação de identidade.\n' >&2
         note "A autenticação SSH: FALHOU"
@@ -307,7 +310,10 @@ printf '\n=================================================================\n'
 printf 'C. PASSO 01 — diagnóstico da origem (do dump)\n'
 printf '=================================================================\n'
 
-DIAGNOSTICO="${PRIVATE_DIR}/diagnostico-backup-${RUN_ID}.txt"
+# v2.1.1: o 01 grava o relatório como diagnostico-backup-run-<RUN_ID>.txt
+# (ARTIFACT_TAG="run-<RUN_ID>") — o caminho aqui tem de ser IDÊNTICO ao que o
+# 01 produz, senão o 05 aborta com "relatório ausente" mesmo com o 01 OK.
+DIAGNOSTICO="${PRIVATE_DIR}/diagnostico-backup-run-${RUN_ID}.txt"
 if [ "${SKIP_01}" = "0" ]; then
     RC=0
     bash "${SCRIPT_DIR}/01-diagnostico-backup.sh" "${BACKUP_FILE}" \

@@ -137,7 +137,12 @@ printf 'Guarda Docker: endpoint autorizado = %s\n' "${DOCKER_EP}"
 # ------------------------------------------------------------------------------
 BACKUP_ABS="$(cd "$(dirname "${BACKUP_FILE}")" && pwd)/$(basename "${BACKUP_FILE}")"
 STAMP="$(date +%Y-%m-%d_%H%M%S)"
-if git -C "${BACKUP_ABS}" rev-parse --show-toplevel >/dev/null 2>&1 \
+if [ -n "${OUT_DIR_OPT}" ]; then
+    # v2.1.1: --out agora é HONRADO (antes era parseado e ignorado — o 05 passa
+    # --out "${PRIVATE_DIR}/logs", e o log/cópia iam parar em outro lugar).
+    OUT_DIR="${OUT_DIR_OPT}"
+    mkdir -p "${OUT_DIR}"
+elif git -C "${BACKUP_ABS}" rev-parse --show-toplevel >/dev/null 2>&1 \
     || (cd "$(dirname "${BACKUP_ABS}")" && git rev-parse --show-toplevel) >/dev/null 2>&1; then
     PRIVATE_OUT="$(ensure_private_dir "${HOME}/dpsjur-auditoria")"
     OUT_DIR="${PRIVATE_OUT}/logs"
@@ -146,6 +151,8 @@ if git -C "${BACKUP_ABS}" rev-parse --show-toplevel >/dev/null 2>&1 \
 else
     OUT_DIR="$(dirname "${BACKUP_ABS}")"
 fi
+mkdir -p "${OUT_DIR}"
+chmod 700 "${OUT_DIR}" 2>/dev/null || true
 WORK_COPY="$(mktemp "${OUT_DIR}/.restore-copy-${STAMP}-XXXXXX.sql.gz")"
 COPY_SHA="$(sha256sum "${BACKUP_ABS}" | awk '{print $1}')"
 trap 'rm -f "${WORK_COPY}" 2>/dev/null || true' EXIT

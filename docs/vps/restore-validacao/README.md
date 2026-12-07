@@ -116,11 +116,21 @@ permissões/GRANTs, RLS, sequências, papéis, extensões). **NÃO** comprova:
 | 14     | restauração (02) falhou |
 | 15     | validação (03) falhou |
 | 16     | veredito NÃO COMPROVADO (restaurou, mas há evidência ausente/corrompida, incompletudes ou erro não classificado) |
-| 70     | endpoint Docker não autorizado / ambiente fora de política |
+| 70     | endpoint Docker não autorizado/indeterminável / ambiente fora de política |
 
 Scripts filhos (01/02/03/06) usam 64 (uso) · 65 (ssh) · 66 (não encontrado) ·
 67 (integridade) · 68 (disco) · 69 (dependência ausente) · 73 (contêiner alvo
 já existe) — o 05 aborta em cascata com o MESMO código mapeado acima.
+
+Desde 0.0.716: o 06 usa `StrictHostKeyChecking=yes` — a identidade da VPS já
+foi validada e registrada no known_hosts em execuções anteriores. Se o host
+NÃO estiver no known_hosts, o 06 ABORTA (código 65, SSH) com instrução para
+registrar a chave conscientemente (`ssh-keyscan` + conferência da impressão
+digital, ou um `ssh` interativo único) — nunca aceita cegamente. Falha de
+conexão SSH nunca é interpretada como "não há backups": o 06 aborta. A guarda
+Docker (lib-guardas.sh) também ABORTA (70) quando não consegue determinar
+inequivocamente o endpoint ativo (nem DOCKER_HOST nem docker context) — não
+há mais endpoint padrão aceito por padrão.
 
 ## Regras intocáveis
 
