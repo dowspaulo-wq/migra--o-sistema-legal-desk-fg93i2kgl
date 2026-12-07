@@ -2,7 +2,15 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 2
 # Script: docs/vps/restore-validacao/02-restaurar-limpo.sh
-# Versão: v2.6.0
+# Versão: v2.7.0
+# v2.7.0 (0.0.726 — FALHA REAL de 07/12/2026, exit 66: "arquivo não encontrado:
+#   dpsjur-restore-final-run-20261207_193829_6eb6eb"): INTERFACE DE ARGUMENTOS
+#   DEFINITIVA — o 02 NÃO aceita mais argumentos posicionais. Obrigatórios e
+#   explícitos: --backup ARQ (caminho do .sql.gz, validado como ARQUIVO
+#   existente) e --container NOME (NOME de contêiner, validado como nome Docker
+#   — NUNCA tratado como caminho; nome com "/" é rejeitado na hora). O 05 passa
+#   os dois; o nome REAL do contêiner criado vai ao result-file (CONTAINER=...),
+#   e o 05 lê dele (nunca "ls -1t") para chamar o 03 com --container.
 # v2.6.0 (0.0.724 — FALHA REAL de 07/12/2026, exit 70: "Database is
 #   uninitialized and superuser password is not specified"):
 #   POSTGRES_PASSWORD ALEATÓRIA POR EXECUÇÃO — o docker run NÃO recebia
@@ -68,10 +76,10 @@ readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # desta validação é justamente a LISTA COMPLETA de erros, não parar no primeiro).
 #
 # Uso:
-#   ./02-restaurar-limpo.sh CAMINHO_DO_BACKUP.sql.gz [NOME_DO_CONTAINER]
-#   (default: dpsjur-restore-final-run-<RUN_ID> quando --run-id é informado —
-#   nomes exclusivos por execução; caminho RELATIVO ou absoluto do WSL2 do
-#   usuário — SEM caminho fixo de perfil Windows)
+#   ./02-restaurar-limpo.sh --backup CAMINHO_DO_BACKUP.sql.gz --container NOME
+#   (v2.7.0: SEM argumentos posicionais — o nome do contêiner NUNCA é
+#   interpretado como caminho do backup; essa ambiguidade foi a causa real do
+#   exit 66 de 07/12/2026. O 05 passa --container dpsjur-restore-final-run-<ID>.)
 #
 #   Variáveis opcionais (export antes de chamar):
 #     SUPABASE_RESTORE_OWNERS="authenticator service_role ..."  donos adicionais do dump
@@ -125,7 +133,7 @@ readonly SCRIPT_NAME="02-restaurar-limpo.sh"
 #     DIVERGÊNCIA = FALHA FATAL (era apenas aviso — copy_sha_ok vai ao result-file);
 #   - psql de papéis extras SEM -i nem stdin: chamada interativa com docker exec
 #     sem -i quebra execução automatizada; agora é -c com identificador validado.
-readonly SCRIPT_VERSION="v2.6.0"
+readonly SCRIPT_VERSION="v2.7.0"
 readonly IMAGE="supabase/postgres:15.8.1.085"
 readonly DEFAULT_CONTAINER_BASE="dpsjur-restore-final"
 readonly HOST_PORT="${SUPABASE_RESTORE_PORT:-15433}"
@@ -160,8 +168,10 @@ RES_FILE=""
 CRED_FILE_OPT=""
 
 usage() {
-    printf 'Uso: %s CAMINHO_DO_BACKUP.sql.gz [NOME_DO_CONTAINER] [--run-id ID] [--out DIR] [--result-file ARQ]\n' "${SCRIPT_NAME}"
+    printf 'Uso: %s --backup CAMINHO_DO_BACKUP.sql.gz --container NOME [--run-id ID] [--out DIR] [--result-file ARQ] [--cred-file ARQ]\n' "${SCRIPT_NAME}"
     printf '\nCria contêiner NOVO (%s) e restaura como supabase_admin com ON_ERROR_STOP=0.\n' "${DEFAULT_CONTAINER_BASE}"
+    printf '  --backup ARQ       caminho do .sql.gz (validado como ARQUIVO existente)\n'
+    printf '  --container NOME   NOME do contêiner a criar (validado como NOME — nunca caminho)\n'
     printf 'Não toca em contêineres existentes, VPS ou produção.\n'
     printf '\nOpções:\n'
     printf '  --run-id ID        identificador exclusivo da execução (compõe o nome do log)\n'
@@ -179,38 +189,48 @@ usage() {
 }
 
 BACKUP_FILE=""
-CONTAINER="${DEFAULT_CONTAINER_BASE}"
+CONTAINER=""
 OUT_DIR_OPT=""
 
 while [ $# -gt 0 ]; do
-    case "$1" in
-        --run-id) shift; RUN_ID="${1:?--run-id requer um identificador}" ;;
-        --out) shift; OUT_DIR_OPT="${1:?--out requer um diretório}" ;;
-        --cred-file) shift; CRED_FILE_OPT="${1:?--cred-file requer um caminho}" ;;
-        --result-file) shift; RES_FILE="${1:?--result-file requer um caminho}" ;;
-        --help|-h) usage; exit 0 ;;
-        -*)        printf 'Argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 64 ;;
-        *)
-            if [ -z "${BACKUP_FILE}" ]; then
-                BACKUP_FILE="$1"
-            elif [ -z "${CONTAINER}" ] || [ "${CONTAINER}" = "${DEFAULT_CONTAINER_BASE}" ]; then
-                CONTAINER="$1"
-            else
-                printf 'Argumento inesperado: %s\n' "$1" >&2; usage >&2; exit 64
-            fi
-            ;;
-    esac
-    shift
+   case "$1" in
+       --backup)      shift; BACKUP_FILE="${1:?--backup requer um caminho}" ;;
+       --container)   shift; CONTAINER="${1:?--container requer um nome}" ;;
+       --run-id) shift; RUN_ID="${1:?--run-id requer um identificador}" ;;
+       --out) shift; OUT_DIR_OPT="${1:?--out requer um diretório}" ;;
+       --cred-file) shift; CRED_FILE_OPT="${1:?--cred-file requer um caminho}" ;;
+       --result-file) shift; RES_FILE="${1:?--result-file requer um caminho}" ;;
+       --help|-h) usage; exit 0 ;;
+       -*)        printf 'Argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 64 ;;
+       *)         printf 'ERRO: argumento posicional "%s" não é aceito desde a v2.7.0 — use --backup ARQ e --container NOME (o NOME do contêiner nunca é um caminho).\n' "$1" >&2; usage >&2; exit 64 ;;
+   esac
+   shift
 done
 
+# v2.7.0: --backup e --container são OBRIGATÓRIOS, com erros DISTINTOS e claros.
 if [ -z "${BACKUP_FILE}" ]; then
-    printf 'ERRO: informe o caminho do .sql.gz como primeiro argumento.\n' >&2
-    usage >&2
-    exit 64
+   printf 'ERRO: --backup é obrigatório (caminho do .sql.gz).\n' >&2
+   usage >&2
+   exit 64
 fi
+if [ -z "${CONTAINER}" ]; then
+   printf 'ERRO: --container é obrigatório (NOME do contêiner — nunca um caminho).\n' >&2
+   usage >&2
+   exit 64
+fi
+# v2.7.0: o contêiner é validado como NOME (padrão Docker), NUNCA como caminho —
+# era assim que o nome "dpsjur-restore-final-run-<ID>" virava "arquivo não
+# encontrado" (exit 66 real de 07/12/2026).
+case "${CONTAINER}" in
+   [A-Za-z0-9]*) ;;
+   *) printf 'ERRO: --container exige um NOME de contêiner (começa com letra/dígito; nunca um caminho): %s\n' "${CONTAINER}" >&2; usage >&2; exit 64 ;;
+esac
+case "${CONTAINER}" in
+   *[!A-Za-z0-9_.-]*) printf 'ERRO: --container aceita apenas [A-Za-z0-9_.-] (nome de contêiner, não caminho): %s\n' "${CONTAINER}" >&2; usage >&2; exit 64 ;;
+esac
 if [ ! -f "${BACKUP_FILE}" ]; then
-    printf 'ERRO: arquivo não encontrado: %s\n' "${BACKUP_FILE}" >&2
-    exit 66
+   printf 'ERRO: arquivo não encontrado: %s\n' "${BACKUP_FILE}" >&2
+   exit 66
 fi
 # run-id: quando informado, valida formato seguro para compor nomes de arquivo
 if [ -n "${RUN_ID}" ]; then
@@ -228,9 +248,8 @@ fi
 # permanecem intocados (a guarda contra nome já existente segue ativa).
 # Sem --run-id, o comportamento anterior é preservado (default fixo).
 # ------------------------------------------------------------------------------
-if [ -n "${RUN_ID}" ] && [ "${CONTAINER}" = "${DEFAULT_CONTAINER_BASE}" ]; then
-    CONTAINER="${DEFAULT_CONTAINER_BASE}-run-${RUN_ID}"
-fi
+# v2.7.0: o nome do contêiner é SEMPRE o explícito em --container (o 05 passa
+# dpsjur-restore-final-run-<RUN_ID>) — nenhum sufixo é acrescentado aqui.
 NET_NAME_BASE="dpsjur-restore-net"
 if [ -n "${RUN_ID}" ]; then
     NET_NAME_BASE="${NET_NAME_BASE}-run-${RUN_ID}"
@@ -313,6 +332,7 @@ write_res_failure() {
         printf 'COPY_SHA_OK=0\n'
         printf 'COPY_SHA=%s\n' "${COPY_FINAL_SHA}"
         printf 'CRED_FILE=%s\n' "${CRED_FILE}"
+       printf 'CONTAINER=%s\n' "${CONTAINER}"
     } > "${RES_FILE}" 2>/dev/null || true
     chmod 600 "${RES_FILE}" 2>/dev/null || true
 }
@@ -745,6 +765,8 @@ if [ -n "${RES_FILE}" ]; then
         printf 'COPY_SHA=%s\n' "${COPY_FINAL_SHA}"
         # v2.6.0: só o CAMINHO do arquivo de credencial — NUNCA a senha.
         printf 'CRED_FILE=%s\n' "${CRED_FILE}"
+       # v2.7.0: nome REAL do contêiner criado — o 05 lê daqui para chamar o 03.
+       printf 'CONTAINER=%s\n' "${CONTAINER}"
     } > "${RES_FILE}"
     chmod 600 "${RES_FILE}" 2>/dev/null || true
     printf '      resumo classificado gravado em: %s\n' "${RES_FILE}"

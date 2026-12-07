@@ -95,6 +95,11 @@ readonly SCRIPT_NAME="05-auditoria-completa.sh"
 # v2.1.1: interface com o 01 corrigida — o 01 grava
 # diagnostico-backup-run-<RUN_ID>.txt (o 05 esperava o nome sem "run-", e
 # abortaria com "relatório ausente" mesmo com o 01 bem-sucedido).
+# v2.4.2 (0.0.726 — FALHA REAL de 07/12/2026, exit 66 no passo D): interface
+#   DEFINITIVA 05→02→03 — o 02 é chamado com --backup ARQ --container NOME
+#   (nada posicional: o nome do contêiner nunca mais é interpretado como
+#   caminho de backup) e o 03 recebe --container NOME com o valor lido do
+#   RESULT-FILE do 02 (CONTAINER=...), não um nome reconstruído aqui.
 readonly SCRIPT_VERSION="v2.2.1"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly DEFAULT_VPS_HOST="root@2.25.181.69"
@@ -427,10 +432,17 @@ printf '=================================================================\n'
 # RESOLVIDO PELO 02 (default determinístico dentro de --out) — o 05 só lê o
 # CAMINHO do result-file.
 RES_02="${PRIVATE_DIR}/.02-resultado-${RUN_ID}.tmp"
+CONTAINER_02="dpsjur-restore-final-run-${RUN_ID}"
 RC=0
-bash "${SCRIPT_DIR}/02-restaurar-limpo.sh" "dpsjur-restore-final-run-${RUN_ID}" \
-    --run-id "${RUN_ID}" --out "${PRIVATE_DIR}/logs" --result-file "${RES_02}" \
-    "${BACKUP_FILE}" || RC=$?
+# v2.4.2 — FALHA REAL de 07/12/2026 (exit 66: "arquivo não encontrado:
+#   dpsjur-restore-final-run-<ID>"): o contêiner era passado como 1º
+#   POSICIONAL e o backup como último — o 02 antigo interpretava o NOME do
+#   contêiner como caminho do backup. Agora a interface é EXPLÍCITA
+#   (--backup ARQ --container NOME), em conformidade com o 02 v2.7.0.
+bash "${SCRIPT_DIR}/02-restaurar-limpo.sh" \
+    --backup "${BACKUP_FILE}" \
+    --container "${CONTAINER_02}" \
+    --run-id "${RUN_ID}" --out "${PRIVATE_DIR}/logs" --result-file "${RES_02}" || RC=$?
 if [ "${RC}" -ne 0 ]; then
     printf 'ERRO: o 02 falhou (código %s) — abortando em cascata.\n' "${RC}" >&2
     note "D restauração (02): FALHOU (código ${RC})"
@@ -439,7 +451,16 @@ fi
 EVID_LOG02="$(awk -F= '$1=="LOG" {print $2}' "${RES_02}" 2>/dev/null || true)"
 EVID_RES02="${RES_02}"
 CRED_02="$(awk -F= '$1=="CRED_FILE" {print $2}' "${RES_02}" 2>/dev/null || true)"
-note "D restauração (02): OK (resumo classificado em ${RES_02}; credencial em arquivo privado)"
+# v2.4.2: o NOME REAL do contêiner criado pelo 02 vem do RESULT-FILE desta
+# execução (CONTAINER=...) — nunca de um nome reconstruído aqui nem de um
+# `ls` "mais recente". É exatamente esse valor que o 03 recebe (--container).
+CONTAINER_02="$(awk -F= '$1=="CONTAINER" {print $2}' "${RES_02}" 2>/dev/null || true)"
+if [ -z "${CONTAINER_02}" ]; then
+    printf 'ERRO: o 02 não gravou CONTAINER no result-file — o 03 não sabe qual contêiner validar.\n' >&2
+    note "D restauração (02): FALHOU (CONTAINER ausente no result-file)"
+    finish 14 "NÃO COMPROVADO" "restauração (02) não gravou CONTAINER no result-file"
+fi
+note "D restauração (02): OK (resumo classificado em ${RES_02}; contêiner ${CONTAINER_02}; credencial em arquivo privado)"
 
 # v2.4.0: o 02 PRECISA ter gravado CRED_FILE (o 03 autentica com a MESMA
 # credencial aleatória desta execução). Ausente = abortar em cascata — a senha
@@ -468,7 +489,10 @@ RC=0
 # v2.4.0: --cred-file repassado ao 03 — MESMA credencial aleatória do 02
 # (CRED_02 veio do result-file do 02). Sem credencial, o 03 aborta com erro
 # claro; nunca uma senha fixa.
-bash "${SCRIPT_DIR}/03-validar-restauracao.sh" "dpsjur-restore-final-run-${RUN_ID}" \
+# v2.4.2: o contêiner validado é EXATAMENTE o criado pelo 02 desta execução,
+# lido do result-file (CONTAINER=...) — nunca reconstruído nem "adivinhado".
+bash "${SCRIPT_DIR}/03-validar-restauracao.sh" \
+    --container "${CONTAINER_02}" \
     --diagnostico "${DIAGNOSTICO}" \
     --out "${PRIVATE_DIR}" \
     --run-id "${RUN_ID}" \
@@ -479,7 +503,7 @@ if [ "${RC}" -ne 0 ]; then
     note "E validação (03)  : FALHOU (código ${RC})"
     finish 15 "NÃO COMPROVADO" "validação (03) falhou com código ${RC}"
 fi
-EVID_VAL03="${PRIVATE_DIR}/validacao-restauracao-dpsjur-restore-final-run-${RUN_ID}.txt"
+EVID_VAL03="${PRIVATE_DIR}/validacao-restauracao-${CONTAINER_02}-run-${RUN_ID}.txt"
 EVID_INCOMP="${INCOMP_FILE}"
 note "E validação (03)  : OK (credencial unificada com o 02)"
 
