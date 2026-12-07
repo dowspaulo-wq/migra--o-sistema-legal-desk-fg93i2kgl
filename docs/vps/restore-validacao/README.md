@@ -196,7 +196,8 @@ permissões/GRANTs, RLS, sequências, papéis, extensões). **NÃO** comprova:
 | 71     | 02 | integridade da CÓPIA DE TRABALHO (fora do contêiner): falha ao copiar, gzip -t da cópia falhou ou **SHA-256 da cópia diverge do ORIGINAL (não byte-idêntica)** — fatal |
 | 72     | 02 | falha ao criar a rede interna isolada |
 | 73     | 02 | contêiner alvo JÁ EXISTE (o 02 nunca reutiliza nem remove contêineres) |
-| 74     | 02 | prova de integridade DENTRO do contêiner (v2.5.0): sha256sum dentro do contêiner não produziu hash (comando ausente/falho, hash vazio = INDETERMINADO, nunca "OK") ou **SHA-256 dentro do contêiner diverge da cópia de trabalho** — fatal ANTES do restore, grava COPY_SHA_OK=0 no result-file |
+| 74     | 02 | prova de integridade DENTRO do contêiner (v2.5.0): sha256sum dentro do contêiner não produziu hash (comando ausente/falho, hash vazio = INDETERMINADO, nunca "OK") ou **SHA-256 dentro do contêiner diverge da cópia de trabalho** — fatal ANTES do restore, grava COPY_SHA_OK=0 no result-file
+| 75     | 02 | contêiner morreu durante a inicialização — docker logs em arquivo privado; detecção imediata |
 
 Desde 0.0.716: o 06 usa `StrictHostKeyChecking=yes` — a identidade da VPS já
 foi validada e registrada no known_hosts em execuções anteriores. Se o host
