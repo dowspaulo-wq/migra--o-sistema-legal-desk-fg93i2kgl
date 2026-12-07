@@ -10,7 +10,7 @@ obsoleto e não faz parte do fluxo atual).
 plataforma (sem Docker/Bash); o primeiro `bash -n` e a primeira execução real
 acontecem na máquina do Douglas. Nada aqui declara recuperação validada.
 
-## Fluxo do kit (05 v2.2.1 · 02 v2.2.0)
+## Fluxo do kit (05 v2.3.0 · 02 v2.5.0)
 
 | Script | Papel |
 |--------|-------|
@@ -20,7 +20,7 @@ acontecem na máquina do Douglas. Nada aqui declara recuperação validada.
 | `05-auditoria-completa.sh` | **orquestrador** (UM comando): roda 06 → 01 → 02 → 03 → veredito. |
 | `06-baixar-backup-vps.sh` | download SCP **somente-leitura** do backup mais recente da VPS (ssh: `ls`, `sha256sum`, `stat`; scp de download). Valida gzip+SHA antes/depois e publica em `~/dpsjur-auditoria/backups/` com `run-<ID>` no nome e um `.sha256` DE LADO. É o passo que ALIMENTA o 05. |
 | `07-bashn-local.sh` | barreira de sintaxe: `bash -n` em TODOS os scripts do kit (01–07 + `lib-guardas.sh`). |
-| `lib-guardas.sh` | guardas compartilhadas (endpoint Docker, diretório privado, diagnóstico SSH, classificação ambiental). |
+| `lib-guardas.sh` | guardas compartilhadas (endpoint Docker, diretório privado, diagnóstico SSH, classificação ambiental). v1.2.0: capturas de RC explícitas na guarda Docker, no chmod 0700 e na extração de SQLSTATE — nenhum `|| true` oculta código de ferramenta. |
 
 Cada execução gera um **RUN_ID exclusivo** (timestamp + aleatório). O 05 gera o
 ID, propaga aos filhos via `--run-id` e lê **caminhos explícitos** de volta
@@ -186,9 +186,10 @@ permissões/GRANTs, RLS, sequências, papéis, extensões). **NÃO** comprova:
 | 68     | 06 | espaço em disco insuficiente |
 | 69     | 02/03/06 | dependência ausente (docker, gzip, ssh, scp, sha256sum, df) |
 | 70     | 02/03 | guarda do Docker (endpoint indeterminável/divergente/fora da lista fixa — lib-guardas.sh) ou PostgreSQL não ficou pronto; no 03, falha de conexão/consulta somente-leitura |
-| 71     | 02 | integridade da CÓPIA DE TRABALHO: falha ao copiar, gzip -t da cópia falhou ou **SHA-256 da cópia diverge do ORIGINAL (não byte-idêntica)** — fatal |
+| 71     | 02 | integridade da CÓPIA DE TRABALHO (fora do contêiner): falha ao copiar, gzip -t da cópia falhou ou **SHA-256 da cópia diverge do ORIGINAL (não byte-idêntica)** — fatal |
 | 72     | 02 | falha ao criar a rede interna isolada |
 | 73     | 02 | contêiner alvo JÁ EXISTE (o 02 nunca reutiliza nem remove contêineres) |
+| 74     | 02 | prova de integridade DENTRO do contêiner (v2.5.0): sha256sum dentro do contêiner não produziu hash (comando ausente/falho, hash vazio = INDETERMINADO, nunca "OK") ou **SHA-256 dentro do contêiner diverge da cópia de trabalho** — fatal ANTES do restore, grava COPY_SHA_OK=0 no result-file |
 
 Desde 0.0.716: o 06 usa `StrictHostKeyChecking=yes` — a identidade da VPS já
 foi validada e registrada no known_hosts em execuções anteriores. Se o host
@@ -204,6 +205,27 @@ padrão aceito por padrão.
 Desde 0.0.719: a retomada `--backup-local` valida o diretório (fora do Git) e
 as permissões (0700/0600), EXIGE o `.sha256` de lado e o passo F consome
 `COPY_SHA_OK` do 02 — ver seções acima.
+
+Desde 0.0.722: o 02 (v2.5.0) prova a integridade da cópia DENTRO do contêiner
+(`docker exec sha256sum /tmp/backup.sql.gz`) ANTES do restore; hash
+indeterminado (comando ausente/falho) ou divergente aborta com **exit 74** e
+grava `COPY_SHA_OK=0` no result-file — sem essa prova, `COPY_SHA_OK` não vira 1
+e o 05 força NÃO COMPROVADO no passo F (o código 72 permanece reservado à falha
+de CRIAÇÃO da rede isolada, não à divergência de SHA). O 02 grava `COPY_SHA`
+(hash da cópia de trabalho) no result-file para conferência humana;
+`COPY_SHA_OK=1` só existe com a identidade comprovada dentro e fora do
+contêiner.
+
+Desde 0.0.723: varredura de LÓGICA em 04, 07 e `lib-guardas.sh` (os demais já
+havia sido varridos e corrigidos): nenhum `printf` com formato iniciado por
+hífen restante em 04/07/lib (confirmado por varredura); nenhum `|| true`
+mascarando código de ferramenta em 04/07/lib (os da lib viraram capturas de RC
+explícitas — guarda Docker, chmod 0700, SQLSTATE); 04 não aceita flags (nenhuma
+é anunciada); 07 aceita qualquer argumento e o IGNORA por design (barreira de
+sintaxe sobre `*.sh` do diretório, consumida pelo 05 sem argumentos); 04 e 07
+não consomem artefato de outra execução (`ls -1t` ausente — 04 fixa caminho e
+commit, 07 itera o diretório corrente); 04 compara SHA-256 Git×cópia de
+trabalho e aborta em divergência (65/66), 07 propaga RC de `bash -n` como exit.
 
 ## Regras intocáveis
 

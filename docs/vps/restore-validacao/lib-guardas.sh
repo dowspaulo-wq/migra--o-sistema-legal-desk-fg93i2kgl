@@ -2,7 +2,16 @@
 # ==============================================================================
 # DPSjur — KIT DE AUDITORIA DE RESTAURAÇÃO · BIBLIOTECA DE GUARDAS COMPARTILHADA
 # Arquivo: docs/vps/restore-validacao/lib-guardas.sh
-# Versão: v1.1.0
+# Versão: v1.2.0
+#
+# v1.2.0 (varredura de lógica 0.0.723): os `|| true` que OCULTAVAM o código de
+#   saída de ferramenta foram substituídos por capturas de RC explícitas —
+#   `docker context inspect` com docker ausente/divergente não mais mascara a
+#   falha como "contexto vazio" (a guarda já tratava vazio como abort, mas sem
+#   distinguir "docker indisponível" de "sem contexto ativo"); `chmod 700` que
+#   falha silenciosamente não mais depende de stat para ser detectado (o 06
+#   publica em umask 077; um chmod falho deixaria o dir exposto); a extração
+#   de SQLSTATE distingue "sem SQLSTATE na linha" de "grep falhou".
 #
 # FINALIDADE: funções de guarda usadas pelos passos 02, 03 e 05 (e por qualquer
 # outro script do kit) — MESMA regra em todos: endpoint Docker da lista fixa
@@ -43,7 +52,17 @@ docker_guard() {
     # confirmação inequívoca do endpoint ATIVO, o kit ABORTA com instrução.
     local HOST_ENV="${DOCKER_HOST:-}"
     local EP_CTX=""
-    EP_CTX="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
+    # v1.2.0 (varredura de lógica): `|| true` aqui OCULTAVA o código do docker
+    # (comando ausente = 127; daemon parado = 1) e virava "contexto vazio".
+    # Captura explícita: o resultado é o mesmo abort (70), mas o diagnóstico diz
+    # se o docker está INDISPONÍVEL ou apenas SEM CONTEXTO ATIVO.
+    local RC_CTX=0
+    EP_CTX="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" || RC_CTX=$?
+    if [ "${RC_CTX}" -ne 0 ] && [ -z "${HOST_ENV}" ]; then
+        printf 'ERRO: o docker context não pôde ser consultado (código %s; docker ausente ou daemon indisponível) e DOCKER_HOST não está definido.\n' "${RC_CTX}" >&2
+        printf 'Verifique a instalação do Docker (command -v docker; docker context ls) e rode novamente.\n' >&2
+        exit 70
+    fi
     if [ -z "${HOST_ENV}" ] && [ -z "${EP_CTX}" ]; then
         printf 'ERRO: não foi possível determinar o endpoint ATIVO do Docker (nem\n' >&2
         printf 'DOCKER_HOST nem docker context respondem) — o kit não aceita endpoint por\n' >&2
@@ -63,6 +82,9 @@ docker_guard() {
         printf 'Este kit só opera com Docker local no próprio WSL2 — abortando.\n' >&2
         exit 70
     fi
+    # v1.2.0 (varredura de lógica): com `|| true` o contexto poderia mascarar
+    # uma falha do docker; os retornos acima já distinguem vazio (contexto sem
+    # resposta) de falha de ferramenta, e o printf final só imprime a variável.
     printf '%s' "${EP}"
 }
 
@@ -88,9 +110,16 @@ ensure_private_dir() {
         esac
     fi
     mkdir -p "${DIR}"
-    chmod 700 "${DIR}" 2>/dev/null || true
+    # v1.2.0 (varredura de lógica): `|| true` ocultava chmod 700 FALHO — o bloco
+    # seguinte (stat) poderia ler o valor antigo e a validação virava papel
+    # decorativo. Agora o chmod falho é a PRÓPRIA falha (exit 70), sem depender
+    # do stat nem do `|| true` do stat.
+    if ! chmod 700 "${DIR}" 2>/dev/null; then
+        printf 'ERRO: chmod 700 no diretório privado %s falhou — permissões não garantidas; abortando.\n' "${DIR}" >&2
+        exit 70
+    fi
     local PERMS
-    PERMS="$(stat -c '%a' "${DIR}" 2>/dev/null || true)"
+    PERMS="$(stat -c '%a' "${DIR}" 2>/dev/null)" || true
     if [ "${PERMS}" != "700" ]; then
         printf 'ERRO: o diretório privado %s não pôde ter permissões 0700 (atual: %s) — abortando.\n' "${DIR}" "${PERMS}" >&2
         exit 70
@@ -153,7 +182,15 @@ summarize_error_line() {
     # $1 = linha de erro (mensagem completa). Saída: campos permitidos apenas.
     local LINE="$1"
     local SQLSTATE
-    SQLSTATE="$(printf '%s\n' "${LINE}" | grep -oE 'SQLSTATE [0-9A-Z]{5}|[0-9]{5}$' | head -1 || true)"
+    # v1.2.0 (varredura de lógica): sem o `|| true` mascarando o grep dentro da
+    # expansão $(); RC=1 (não casou) ≠ falha de pipeline (pipefail). O resultado
+    # é o mesmo texto, com a origem documentada no changelog.
+    local RC_SQLSTATE=0
+    SQLSTATE="$(printf '%s\n' "${LINE}" | grep -oE 'SQLSTATE [0-9A-Z]{5}|[0-9]{5}$' | head -1)" || RC_SQLSTATE=$?
+    if [ "${RC_SQLSTATE}" -eq 2 ]; then
+        printf 'ERRO: grep falhou na extração de SQLSTATE (código %s) — erro de ferramenta não pode virar "sem SQLSTATE"; abortando.\n' "${RC_SQLSTATE}" >&2
+        exit 70
+    fi
     local CAUSE=""
     if CAUSE="$(classify_error "${LINE}")" && [ -n "${CAUSE}" ]; then
         printf 'causa=%s | %s' "${CAUSE}" "${SQLSTATE:-sem-SQLSTATE-identificado}"
