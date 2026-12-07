@@ -10,15 +10,15 @@ obsoleto e não faz parte do fluxo atual).
 plataforma (sem Docker/Bash); o primeiro `bash -n` e a primeira execução real
 acontecem na máquina do Douglas. Nada aqui declara recuperação validada.
 
-## Fluxo do kit (v2.1.0)
+## Fluxo do kit (05 v2.2.1 · 02 v2.2.0)
 
 | Script | Papel |
 |--------|-------|
 | `01-diagnostico-backup.sh` | inventário da ORIGEM, lido do próprio `.sql.gz` (sem banco). Relatório `diagnostico-backup-run-<ID>.txt`. |
-| `02-restaurar-limpo.sh` | contêiner EFÊMERO novo, rede isolada, pg_net off; restaura de CÓPIA de trabalho; log com `run-<ID>` no nome e **resumo classificado** (PSQL_RC, ERROS_TOTAL, ERROS_AMBIENTAIS, ERROS_NAO_CLASSIFICADAS). |
+| `02-restaurar-limpo.sh` | contêiner EFÊMERO novo, rede isolada, pg_net off; restaura de CÓPIA de trabalho byte-idêntica ao ORIGINAL (SHA-256 conferido; divergência é FALHA FATAL, exit 71 no próprio 02); log com `run-<ID>` no nome e **resumo classificado** (PSQL_RC, ERROS_TOTAL, ERROS_AMBIENTAIS, ERROS_NAO_CLASSIFICADAS, **COPY_SHA_OK**). |
 | `03-validar-restauracao.sh` | validação SOMENTE LEITURA do banco restaurado + comparação origem×destino; grava **arquivo de incompletudes** no caminho pedido pelo 05 (contadores + COMPARACAO_RODOU). |
 | `05-auditoria-completa.sh` | **orquestrador** (UM comando): roda 06 → 01 → 02 → 03 → veredito. |
-| `06-baixar-backup-vps.sh` | download SCP **somente-leitura** do backup mais recente da VPS (ssh: `ls`, `sha256sum`, `stat`; scp de download). Valida gzip+SHA antes/depois e publica em `~/dpsjur-auditoria/backups/` com `run-<ID>` no nome. É o passo que ALIMENTA o 05. |
+| `06-baixar-backup-vps.sh` | download SCP **somente-leitura** do backup mais recente da VPS (ssh: `ls`, `sha256sum`, `stat`; scp de download). Valida gzip+SHA antes/depois e publica em `~/dpsjur-auditoria/backups/` com `run-<ID>` no nome e um `.sha256` DE LADO. É o passo que ALIMENTA o 05. |
 | `07-bashn-local.sh` | barreira de sintaxe: `bash -n` em TODOS os scripts do kit (01–07 + `lib-guardas.sh`). |
 | `lib-guardas.sh` | guardas compartilhadas (endpoint Docker, diretório privado, diagnóstico SSH, classificação ambiental). |
 
@@ -49,32 +49,88 @@ wsl -e bash -lc "cd /mnt/c/Users/$env:USERNAME && bash docs/vps/restore-validaca
 - Dentro do WSL, direto: `bash docs/vps/restore-validacao/05-auditoria-completa.sh --host root@2.25.181.69`.
 - Com backup JÁ baixado (pula a VPS): `bash docs/vps/restore-validacao/05-auditoria-completa.sh --backup /caminho/backup.sql.gz --skip-download`.
 
+## RETOMADA sem nova transferência da VPS — `--backup-local ARQ`
+
+Se o 06 JÁ baixou e validou o backup (SHA-256 conferido na execução anterior),
+a auditoria pode ser retomada SEM tocar na VPS de novo:
+
+```bash
+bash docs/vps/restore-validacao/05-auditoria-completa.sh \
+    --backup-local ~/dpsjur-auditoria/backups/sbjur_backup_2026-12-07_030001.sql.gz
+```
+
+(Ajuste o nome ao arquivo real de 07/12/2026 que está em
+`~/dpsjur-auditoria/backups/` — `ls -1 ~/dpsjur-auditoria/backups/` lista os
+candidatos. O 05 pula o 06 e **nenhuma etapa toca a VPS**: nenhum ssh, nenhum
+scp.)
+
+No modo retomada, o 05 EXIGE, antes de tudo:
+
+1. **Diretório privado FORA do repositório Git** — qualquer caminho dentro do
+   working tree do repo é REJEITADO com erro explícito e instrução para mover
+   para `~/dpsjur-auditoria` (ex.: `mv <arquivo> ~/dpsjur-auditoria/backups/`).
+2. **Permissões privadas** — diretório do arquivo com `0700` e o próprio
+   `.sql.gz` com `0600` (o dump contém dados pessoais). O 06 já publica assim;
+   se necessário: `chmod 700 ~/dpsjur-auditoria/backups && chmod 600 <arquivo>`.
+3. **`.sha256` de lado OBRIGATÓRIO** (`<arquivo>.sha256`, gravado pelo 06) —
+   o SHA-256 do arquivo é comparado contra ele e a DIVERGÊNCIA aborta
+   (código 13). Sem o de lado, a retomada não começa: sem ele não há prova de
+   hash do arquivo (o fluxo com `--backup` comum segue tolerando a ausência,
+   como aviso, exatamente como antes).
+4. `gzip -t` no arquivo (como em qualquer modo).
+
+Observação: a retomada também aceita o prefixo histórico `sbsjur_backup_*`;
+fora dos padrões `sbjur_backup_*`/`sbsjur_backup_*` sai apenas um AVISO.
+
+## Regra de veredito — COPY_SHA_OK
+
+O 02 restaura de uma **CÓPIA de trabalho** (o ORIGINAL nunca é escrito) e
+confere o SHA-256 da cópia contra o ORIGINAL; o resultado vai ao result-file
+como `COPY_SHA_OK=1` (cópia byte-idêntica). No passo F, o 05 consome essa
+chave e: **`COPY_SHA_OK` ausente, vazio ou diferente de `1` ⇒ veredito
+obrigatoriamente NÃO COMPROVADO** ("integridade da cópia de trabalho não
+comprovada") — nunca RECUPERÁVEL. Isso vale em todos os modos (download,
+`--backup` e `--backup-local`): o 05 sempre passa `--result-file` ao 02 e lê
+esse arquivo de volta.
+
+Os demais pilares do veredito continuam: evidência ausente/vazia/corrompida =
+NÃO COMPROVADO; `psql rc ≠ 0`; qualquer erro efetivo não classificado como
+ambiental; arquivo de incompletudes do 03 sem `COMPARACAO_RODOU=1` ou com
+qualquer um dos 7 contadores ausente/não numérico/≠ 0. **NÃO COMPROVADO é o
+default.**
+
 O que o UM comando faz, em ordem:
 
 1. **[A] Preliminares**: `07-bashn-local.sh` em todos os scripts; WSL2
    confirmado; docker presente + **endpoint Docker verificado** (só socket
    Unix local é aceito); diretório privado `~/dpsjur-auditoria` (0700); espaço
-   em disco ≥ 5 GiB; autenticação SSH por chave (BatchMode).
+   em disco ≥ 5 GiB; autenticação SSH por chave (BatchMode) — pulada na
+   retomada.
 2. **[B] Passo 06**: baixa o backup mais recente da VPS (só `ls`/`sha256sum`/
    `stat` + `scp` de download); valida `gzip -t` + SHA-256 remoto antes/depois
    + estabilidade (mtime); publica em `~/dpsjur-auditoria/backups/` com
-   `run-<ID>` no nome e informa o caminho EXPLÍCITO ao 05.
+   `run-<ID>` no nome e `.sha256` de lado, e informa o caminho EXPLÍCITO ao
+   05. Com `--backup`/`--backup-local`, este passo é PULADO e o arquivo
+   informado é validado localmente (na retomada, com as exigências da seção
+   anterior).
 3. **[C] Passo 01**: lê o próprio `.sql.gz` (sem banco): versão de origem,
    extensões, papéis, donos, CREATE TABLE, tabelas com COPY, colunas por
    tabela, GRANTs. Relatório `diagnostico-backup-run-<ID>.txt`.
 4. **[D] Passo 02**: contêiner NOVO `supabase/postgres:15.8.1.085`, porta
    127.0.0.1:15433, papéis+extensões; restaura de CÓPIA de trabalho (o
-   original nunca é escrito; SHA-256 antes/depois); `ON_ERROR_STOP=0` — por
-   isso o 02 **classifica cada erro efetivo** no resumo (o psql retorna 0
-   mesmo com erros) e o 05 exige ERROS_NAO_CLASSIFICADAS=0.
+   original nunca é escrito; SHA-256 antes/depois e cópia byte-idêntica); 
+   `ON_ERROR_STOP=0` — por isso o 02 **classifica cada erro efetivo** no
+   resumo (o psql retorna 0 mesmo com erros) e o 05 exige
+   ERROS_NAO_CLASSIFICADAS=0 **e COPY_SHA_OK=1**.
 5. **[E] Passo 03**: somente leitura no banco restaurado: tabelas, contagens,
    colunas, sequências, funções, GRANTs, RLS, extensões — compara com o passo
    01 e grava o arquivo de incompletudes (7 contadores + COMPARACAO_RODOU).
 6. **[F] Veredito**: **RECUPERÁVEL** só com prova COMPLETA e VÁLIDA da
    execução corrente; **NÃO COMPROVADO** é o default e é FORÇADO por: qualquer
    evidência ausente/vazia/corrompida/não-numérica (inclusive o arquivo de
-   incompletudes), comparação não executada, psql rc≠0, ou qualquer erro
-   efetivo da restauração não classificado como ambiental.
+   incompletudes), comparação não executada, psql rc≠0, qualquer erro
+   efetivo da restauração não classificado como ambiental, ou
+   `COPY_SHA_OK ≠ 1`.
 7. **Relatório** `relatorio-auditoria-<RUN_ID>.txt` é gerado em **TODOS** os
    caminhos de término (inclusive falhas), com veredito, motivo, etapas,
    evidências e pendências humanas — sem SQL bruto, valores de registros ou
@@ -84,7 +140,8 @@ O que o UM comando faz, em ordem:
 
 1. **Digitar o host SSH** (uma vez, no comando: `--host usuario@host`) — e ter
    a chave SSH do usuário autorizada na VPS (a existente em
-   `/root/.ssh/authorized_keys` permanece preservada; nada a remove).
+   `/root/.ssh/authorized_keys` permanece preservada; nada a remove). Na
+   retomada (`--backup-local`) não há host nem acesso à VPS.
 2. **Executar o comando** no WSL2 (nenhum antivírus é desativado; nenhum
    PowerShell sinalizado pelo Defender é usado).
 3. **Colar o relatório de volta** na conversa
@@ -112,30 +169,46 @@ permissões/GRANTs, RLS, sequências, papéis, extensões). **NÃO** comprova:
 | 10     | preliminares/ambiente falharam (WSL, docker, guarda, disco, SSH, diretório, uso) |
 | 11     | `bash -n` de algum script do kit falhou (nada é executado) |
 | 12     | passo 01 (diagnóstico da origem) falhou |
-| 13     | download/validação do backup (06) falhou |
+| 13     | download/validação do backup (06) falhou — inclui retomada rejeitada (arquivo dentro do Git, sem `.sha256`, SHA divergente, perms) |
 | 14     | restauração (02) falhou |
 | 15     | validação (03) falhou |
-| 16     | veredito NÃO COMPROVADO (restaurou, mas há evidência ausente/corrompida, incompletudes ou erro não classificado) |
-| 70     | endpoint Docker não autorizado/indeterminável / ambiente fora de política |
+| 16     | veredito NÃO COMPROVADO (restaurou, mas há evidência ausente/corrompida, incompletudes, erro não classificado ou COPY_SHA_OK ≠ 1) |
+| 70     | endpoint Docker não autorizado/indeterminável / ambiente fora de política (lib-guardas.sh; também usado pelo 03 em falha de conexão) |
 
-Scripts filhos (01/02/03/06) usam 64 (uso) · 65 (ssh) · 66 (não encontrado) ·
-67 (integridade) · 68 (disco) · 69 (dependência ausente) · 73 (contêiner alvo
-já existe) — o 05 aborta em cascata com o MESMO código mapeado acima.
+### Códigos dos scripts filhos (o 05 aborta em cascata com o MESMO código)
+
+| Código | Onde | Significado |
+|--------|------|-------------|
+| 64     | 01/02/03/06 | uso incorreto (argumento, run-id inválido, nome de papel inválido) |
+| 65     | 06 | **falha de SSH**: conexão, scp, autenticação por chave ou host FORA do known_hosts (StrictHostKeyChecking=yes — nunca aceita chave nova cegamente; falha de SSH NUNCA é "sem backups") |
+| 66     | 01/02/03/06 | arquivo/hostname não encontrado: backup remoto inexistente na VPS (só com ssh OK e lista vazia), contêiner do 03 ausente/parado, arquivo local informado inexistente |
+| 67     | 06 | integridade do download: gzip -t falhou, SHA-256 remoto×local divergente, arquivo remoto instável (SHA/mtime mudou durante a transferência), colisão de nome |
+| 68     | 06 | espaço em disco insuficiente |
+| 69     | 02/03/06 | dependência ausente (docker, gzip, ssh, scp, sha256sum, df) |
+| 70     | 02/03 | guarda do Docker (endpoint indeterminável/divergente/fora da lista fixa — lib-guardas.sh) ou PostgreSQL não ficou pronto; no 03, falha de conexão/consulta somente-leitura |
+| 71     | 02 | integridade da CÓPIA DE TRABALHO: falha ao copiar, gzip -t da cópia falhou ou **SHA-256 da cópia diverge do ORIGINAL (não byte-idêntica)** — fatal |
+| 72     | 02 | falha ao criar a rede interna isolada |
+| 73     | 02 | contêiner alvo JÁ EXISTE (o 02 nunca reutiliza nem remove contêineres) |
 
 Desde 0.0.716: o 06 usa `StrictHostKeyChecking=yes` — a identidade da VPS já
 foi validada e registrada no known_hosts em execuções anteriores. Se o host
-NÃO estiver no known_hosts, o 06 ABORTA (código 65, SSH) com instrução para
+NÃO estiver no known_hosts, o 06 ABORTA (código 65) com instrução para
 registrar a chave conscientemente (`ssh-keyscan` + conferência da impressão
 digital, ou um `ssh` interativo único) — nunca aceita cegamente. Falha de
-conexão SSH nunca é interpretada como "não há backups": o 06 aborta. A guarda
-Docker (lib-guardas.sh) também ABORTA (70) quando não consegue determinar
-inequivocamente o endpoint ativo (nem DOCKER_HOST nem docker context) — não
-há mais endpoint padrão aceito por padrão.
+conexão SSH nunca é interpretada como "não há backups" (isso é o 66, só com
+ssh OK e lista vazia). A guarda Docker (lib-guardas.sh) também ABORTA (70)
+quando não consegue determinar inequivocamente o endpoint ativo (nem
+DOCKER_HOST nem docker context, ou quando divergem) — não há mais endpoint
+padrão aceito por padrão.
+
+Desde 0.0.719: a retomada `--backup-local` valida o diretório (fora do Git) e
+as permissões (0700/0600), EXIGE o `.sha256` de lado e o passo F consome
+`COPY_SHA_OK` do 02 — ver seções acima.
 
 ## Regras intocáveis
 
 - A VPS só recebe `ls` + `sha256sum` + `stat` + `scp` de download (script 06).
-  Nada de escrita.
+  Nada de escrita. Na retomada (`--backup-local`), a VPS NÃO é tocada.
 - Nenhum backup é apagado, movido ou renomeado.
 - Contêineres existentes (`dpsjur-restore-supabase`, `dpsjur-restore-test`,
   `sbjur-local_supabase-db-1`, o banco de produção) NUNCA são reutilizados,
@@ -144,4 +217,6 @@ há mais endpoint padrão aceito por padrão.
 - Nenhuma credencial versionada; nenhuma senha em log; nenhuma linha de dados
   de clientes/processos em relatório (só nomes de objetos, contagens e códigos).
 - A chave SSH em `/root/.ssh/authorized_keys` na VPS permanece PRESERVADA.
-- Evidências em `~/dpsjur-auditoria` (fora do Git), 0700/0600.
+- Evidências em `~/dpsjur-auditoria` (fora do Git), 0700/0600. Backups de
+  trabalho NUNCA dentro do repositório Git — a retomada rejeita e o 02
+  redireciona log/cópia para o diretório privado se detectar repo.

@@ -2,14 +2,15 @@
 # ==============================================================================
 # DPSjur — KIT DE AUDIToRIA DE RESTAURAÇÃO · PASSO 5 (ORQUESTRADOR)
 # Script: docs/vps/restore-validacao/05-auditoria-completa.sh
-# Versão: v2.1.0
+# Versão: v2.2.1
 #
 # FINALIDADE: comando ÚNICO de execução local (WSL2). Orquestra os passos 01,
 # 06, 02 e 03 nessa ordem e aplica o VEREDITO FINAL. Nada roda fora da máquina
 # local; a VPS só recebe leitura (sha256sum, ls, stat via SSH do 06).
 #
 #   bash docs/vps/restore-validacao/05-auditoria-completa.sh \
-#        [--host USUARIO@HOST[:PORTA]] [--backup ARQUIVO] [--skip-01] [--skip-download]
+#        [--host USUARIO@HOST[:PORTA]] [--backup ARQUIVO] [--backup-local ARQUIVO] \
+#        [--skip-01] [--skip-download]
 #
 # v2.1.0 (correções cirúrgicas da revisão independente):
 #   run-id  — CADA execução gera um RUN_ID exclusivo (timestamp + aleatório),
@@ -78,10 +79,19 @@ readonly SCRIPT_NAME="05-auditoria-completa.sh"
 #   veredito — o resumo do 02 agora inclui COPY_SHA_OK (cópia de trabalho
 #   byte-idêntica ao ORIGINAL): COPY_SHA_OK ausente ou != 1 força NÃO COMPROVADO
 #   (antes uma divergência de SHA era só aviso e o veredito podia sair positivo).
+# v2.2.1 (0.0.719 — guardas da retomada realmente aplicadas): as exigências
+#   descritas acima em v2.2.0 estavam SÓ NO COMENTÁRIO — o ramo --backup-local
+#   aceitava qualquer caminho (mesmo dentro do repositório Git) e tratava o
+#   .sha256 de lado como opcional, e o passo F nunca lia COPY_SHA_OK. Agora:
+#   --backup-local REJEITA arquivo dentro de repositório Git (com instrução para
+#   mover para ~/dpsjur-auditoria), EXIGE diretório 0700 e arquivo 0600, EXIGE o
+#   .sha256 de lado (divergência aborta com 13) — e o veredito (passo F) consome
+#   COPY_SHA_OK do result-file do 02: ausente/vazio/≠1 ⇒ NÃO COMPROVADO. O fluxo
+#   normal (--backup sem retomada e o download pelo 06) permanece como estava.
 # v2.1.1: interface com o 01 corrigida — o 01 grava
 # diagnostico-backup-run-<RUN_ID>.txt (o 05 esperava o nome sem "run-", e
 # abortaria com "relatório ausente" mesmo com o 01 bem-sucedido).
-readonly SCRIPT_VERSION="v2.2.0"
+readonly SCRIPT_VERSION="v2.2.1"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly DEFAULT_VPS_HOST="root@2.25.181.69"
 
@@ -277,8 +287,46 @@ printf 'B. PASSO 06 — download validado do backup\n'
 printf '=================================================================\n'
 RES_06="${PRIVATE_DIR}/.06-resultado-${RUN_ID}.tmp"
 if [ "${SKIP_DOWNLOAD}" = "1" ]; then
-    printf 'Pulado (--backup informado): %s\n' "${BACKUP_FILE}"
+    printf 'Pulado (--backup/--backup-local informado): %s\n' "${BACKUP_FILE}"
     [ -f "${BACKUP_FILE}" ] || { printf 'ERRO: arquivo não encontrado: %s\n' "${BACKUP_FILE}" >&2; note "B backup          : FALHOU (arquivo ausente)"; finish 13 "NÃO COMPROVADO" "--backup aponta para arquivo inexistente"; }
+   # v2.2.1 — guardas EXCLUSIVAS do modo retomada (--backup-local); o fluxo
+   # normal (--backup) segue exatamente como estava abaixo destas guardas.
+   if [ "${BACKUP_LOCAL}" = "1" ]; then
+       BACKUP_ABS="$(cd "$(dirname "${BACKUP_FILE}")" && pwd)/$(basename "${BACKUP_FILE}")"
+       # (a) FORA do repositório Git: caminho dentro do repo é rejeitado com
+       # instrução explícita para mover para ~/dpsjur-auditoria.
+       if GIT_ROOT="$(git -C "$(dirname "${BACKUP_ABS}")" rev-parse --show-toplevel 2>/dev/null)"; then
+           case "${BACKUP_ABS}" in
+               "${GIT_ROOT}"|"${GIT_ROOT}"/*)
+                   printf 'ERRO: o backup informado está DENTRO do repositório Git (%s).\n' "${GIT_ROOT}" >&2
+                   printf 'No modo retomada o arquivo deve ficar em diretório privado FORA do Git:\n' >&2
+                   printf '  mv "%s" ~/dpsjur-auditoria/backups/\n' "${BACKUP_ABS}" >&2
+                   printf 'e rode novamente com --backup-local apontando para o novo caminho.\n' >&2
+                   note "B backup          : FALHOU (arquivo dentro do repositório Git)"
+                   finish 13 "NÃO COMPROVADO" "--backup-local: arquivo dentro do repositório Git (${GIT_ROOT})"
+                   ;;
+           esac
+       fi
+       # Permissões: diretório 0700 e arquivo 0600 (o dump contém dados pessoais).
+       BDIR_PERMS="$(stat -c '%a' "$(dirname "${BACKUP_ABS}")" 2>/dev/null || true)"
+       if [ "${BDIR_PERMS}" != "700" ]; then
+           printf 'ERRO: o diretório do backup não está privado (perms %s, exigido 0700).\n' "${BDIR_PERMS:-?}" >&2
+           printf 'Rode: chmod 700 "%s" && chmod 600 "%s" — ou mova o backup para ~/dpsjur-auditoria.\n' "$(dirname "${BACKUP_ABS}")" "${BACKUP_ABS}" >&2
+           note "B backup          : FALHOU (diretório do backup sem 0700)"
+           finish 13 "NÃO COMPROVADO" "--backup-local: diretório do backup sem permissões 0700"
+       fi
+       BFILE_PERMS="$(stat -c '%a' "${BACKUP_ABS}" 2>/dev/null || true)"
+       if [ "${BFILE_PERMS}" != "600" ]; then
+           printf 'ERRO: o arquivo de backup não está privado (perms %s, exigido 0600).\n' "${BFILE_PERMS:-?}" >&2
+           printf 'Rode: chmod 600 "%s" — o dump contém dados pessoais e não pode ficar exposto.\n' "${BACKUP_ABS}" >&2
+           note "B backup          : FALHOU (arquivo de backup sem 0600)"
+           finish 13 "NÃO COMPROVADO" "--backup-local: arquivo de backup sem permissões 0600"
+       fi
+       case "$(basename "${BACKUP_ABS}")" in
+           sbjur_backup_*|sbsjur_backup_*) ;;
+           *) printf 'AVISO: nome fora do padrão da rotina de backup (sbjur_backup_*.sql.gz): %s — confirme que este é o dump pretendido.\n' "$(basename "${BACKUP_ABS}")" >&2 ;;
+       esac
+   fi
     gzip -t "${BACKUP_FILE}" || { printf 'ERRO: gzip -t falhou em %s — abortando.\n' "${BACKUP_FILE}" >&2; note "B backup          : FALHOU (gzip -t)"; finish 13 "NÃO COMPROVADO" "backup informado falhou em gzip -t"; }
     LOCAL_SHA="$(sha256sum "${BACKUP_FILE}" | awk '{print $1}')"
     SIDECAR="${BACKUP_FILE}.sha256"
@@ -289,10 +337,20 @@ if [ "${SKIP_DOWNLOAD}" = "1" ]; then
             note "B backup          : FALHOU (SHA divergente do .sha256)"
             finish 13 "NÃO COMPROVADO" "SHA-256 do backup diverge do .sha256 de lado"
         fi
+   elif [ "${BACKUP_LOCAL}" = "1" ]; then
+       printf 'ERRO: a retomada exige o .sha256 de lado (%s) — sem ele não há prova de hash do arquivo.\n' "${SIDECAR}" >&2
+       printf 'O 06 grava esse arquivo junto do backup publicado; se foi perdido, confira o\n' >&2
+       printf 'SHA-256 manualmente contra a VPS ou baixe o backup novamente (06).\n' >&2
+       note "B backup          : FALHOU (.sha256 de lado ausente)"
+       finish 13 "NÃO COMPROVADO" "--backup-local: .sha256 de lado ausente (${SIDECAR})"
     else
         printf 'AVISO: sem .sha256 de lado — conferindo apenas gzip -t (sem prova de hash)\n'
     fi
-    note "B backup          : OK (--backup local validado)"
+   if [ "${BACKUP_LOCAL}" = "1" ]; then
+       note "B backup          : OK (retomada --backup-local validada: gzip, 0700/0600, fora do Git, SHA de lado)"
+   else
+       note "B backup          : OK (--backup local validado)"
+   fi
 else
     # O 06 recebe HOST[:PORTA] em um único argumento posicional + run-id + result-file.
     RC=0
@@ -452,7 +510,16 @@ if [ "${ERROS_NCL}" -ne 0 ]; then
     note "F veredito        : NÃO COMPROVADO (${ERROS_NCL} erro(s) de restauração não classificado(s))"
     finish 16 "NÃO COMPROVADO" "${ERROS_NCL} erro(s) efetivo(s) da restauração não classificado(s) como ambientais (log do 02 em ${EVID_LOG02:-n/d})"
 fi
-note "F passo 02        : OK (psql rc=0; erros totais=${ERROS_TOTAL}, ambientais=${ERROS_AMB}, não classificados=0)"
+# v2.2.1 — integridade da CÓPIA DE TRABALHO (COPY_SHA_OK gravado pelo 02 no
+# result-file, que o 05 passa e lê em TODOS os modos, inclusive retomada):
+# COPY_SHA_OK ausente, vazio ou != 1 impede veredito positivo — sem essa prova,
+# a restauração pode ter rodado sobre uma cópia corrompida do dump.
+COPY_SHA_OK_VAL="$(read_kv "${RES_02}" "COPY_SHA_OK")" || COPY_SHA_OK_VAL=""
+if [ "${COPY_SHA_OK_VAL}" != "1" ]; then
+   note "F veredito        : NÃO COMPROVADO (integridade da cópia de trabalho não comprovada)"
+   finish 16 "NÃO COMPROVADO" "integridade da cópia de trabalho não comprovada: COPY_SHA_OK=${COPY_SHA_OK_VAL:-ausente} no resumo do 02 (${RES_02})"
+fi
+note "F passo 02        : OK (psql rc=0; erros totais=${ERROS_TOTAL}, ambientais=${ERROS_AMB}, não classificados=0; cópia de trabalho byte-idêntica)"
 
 # F.3 — incompletudes (passo 03): arquivo deve existir, ser legível e trazer
 # COMPARACAO_RODOU=1 e os 7 contadores numéricos. Ausência/invalidade de
