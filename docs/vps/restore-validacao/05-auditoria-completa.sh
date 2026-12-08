@@ -100,7 +100,7 @@ readonly SCRIPT_NAME="05-auditoria-completa.sh"
 #   (nada posicional: o nome do contêiner nunca mais é interpretado como
 #   caminho de backup) e o 03 recebe --container NOME com o valor lido do
 #   RESULT-FILE do 02 (CONTAINER=...), não um nome reconstruído aqui.
-readonly SCRIPT_VERSION="v2.2.1"
+readonly SCRIPT_VERSION="v2.4.2"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly DEFAULT_VPS_HOST="root@2.25.181.69"
 

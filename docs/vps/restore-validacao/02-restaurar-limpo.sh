@@ -805,7 +805,7 @@ printf 'Contêiner      : %s (preservado para o passo 03)\n' "${CONTAINER}"
 printf 'Log completo   : %s\n' "${LOG_FILE}"
 printf 'Erros no log   : %s (total=%s ambientais=%s não classificados=%s)\n' "${ERROR_COUNT}" "${ERROS_TOTAL}" "${ERROS_AMB}" "${ERROS_NCL}"
 printf 'Execução (run) : %s\n' "${RUN_ID:-não informado}"
-printf 'Próximo passo  : ./03-validar-restauracao.sh %s\n' "${CONTAINER}"
+printf 'Próximo passo  : ./03-validar-restauracao.sh --container %s\n' "${CONTAINER}"
 printf 'Rede isolada   : %s (contêiner sem saída para a internet; fix 11)\n' "${NET_NAME}"
 printf 'Credencial lab : %s (arquivo privado 0600 — a senha nunca é impressa)\n' "${CRED_FILE:-não persistida}"
 printf 'pg_net         : bloqueado explicitamente no restore (fix 11)\n'
