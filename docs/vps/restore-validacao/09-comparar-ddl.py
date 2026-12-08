@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Read-only structural evidence; never certifies full recovery."""
+import argparse, collections, gzip, hashlib, os, pathlib, re, subprocess, tempfile
+
+HEADER = re.compile(rb'^-- Name: (.*); Type: ([A-Z ]+); Schema: (.*); Owner: (.*)$')
+SKIP = {b'TABLE DATA', b'SEQUENCE SET', b'BLOB DATA'}
+def inventory(lines):
+    result = {}
+    key = None
+    body = []
+    in_copy = False
+    def finish():
+        if key is not None and key[1] not in SKIP:
+            if key in result:
+                raise ValueError("duplicate object header")
+            result[key] = hashlib.sha256(b'\n'.join(body)).hexdigest()
+    for raw in lines:
+        line = raw.rstrip(b'\r\n')
+        if in_copy:
+            if line == b'\\.':
+                in_copy = False
+            continue
+        m = HEADER.fullmatch(line)
+        if m:
+            finish()
+            key = (m[3], m[2], m[1], m[4])
+            body = []
+        elif key is not None:
+            if key[1] == b'TABLE DATA' and line.startswith(b'COPY '):
+                in_copy = True
+            elif line and line != b'--' and not line.startswith(b'\\unrestrict '):
+                body.append(line)
+    if in_copy:
+        raise ValueError("unterminated COPY")
+    finish()
+    if not any(k[1] == b'TABLE' for k in result):
+        raise ValueError("no table headers")
+    return result
+
+def compare(a,b):
+    counts = collections.Counter()
+    for k in a.keys() | b.keys():
+        status = 'extra' if k not in a else 'missing' if k not in b else 'equal' if a[k]==b[k] else 'different'
+        counts[(k[1].decode('ascii'),status)] += 1
+    return counts
+
+def self_test():
+    sample = b'-- Name: t; Type: TABLE; Schema: public; Owner: postgres\n--\nCREATE TABLE public.t (id integer);\n-- Name: t; Type: TABLE DATA; Schema: public; Owner: postgres\nCOPY public.t (id) FROM stdin;\n1\n\\.\n'
+    a=inventory(sample.splitlines())
+    assert len(a)==1
+    assert compare(a,a)[('TABLE','equal')]==1
+    b=inventory(sample.replace(b'id integer',b'id bigint').splitlines())
+    assert compare(a,b)[('TABLE','different')]==1
+    try:
+        inventory([b'garbage'])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("empty inventory accepted")
+    print("Synthetic parser tests OK")
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--self-test',action='store_true')
+    p.add_argument('--backup',type=pathlib.Path)
+    p.add_argument('--container')
+    a=p.parse_args()
+    if a.self_test:
+        self_test()
+        return
+    if not a.backup or not a.container or not re.fullmatch(r'dpsjur-restore-final-run-[0-9]{8}_[0-9]{6}_[a-f0-9]+',a.container):
+        p.error("explicit backup and laboratory container required")
+    os.umask(0o077)
+    root=pathlib.Path.home()/'dpsjur-auditoria'
+    backup=a.backup.resolve(strict=True)
+    if root.resolve() not in backup.parents or backup.stat().st_mode & 0o077 or root.stat().st_mode & 0o077:
+        raise ValueError("private backup directory required")
+    side=pathlib.Path(str(backup)+'.sha256')
+    expected=side.read_text().split()[0]
+    with backup.open('rb') as f:
+        actual=hashlib.file_digest(f,'sha256').hexdigest()
+    if actual!=expected:
+        raise ValueError("backup hash mismatch")
+    with gzip.open(backup,'rb') as f:
+        origin=inventory(f)
+    env={k:v for k,v in os.environ.items() if k not in ('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')}
+    docker=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
+    def run(args):
+        return subprocess.run(docker+args,env=env,check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180).stdout
+    state=run(['inspect','--format','{{.State.Running}} {{.Config.Image}}',a.container]).strip()
+    if state!=b'true supabase/postgres:15.8.1.085':
+        raise ValueError("unexpected laboratory container")
+    dump=run(['exec',a.container,'sh','-c','PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c default_transaction_read_only=on" pg_dump -w -U supabase_admin -d postgres --schema-only'])
+    dest=inventory(dump.splitlines())
+    counts=compare(origin,dest)
+    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',prefix='estrutura-',suffix='.txt',dir=root,delete=False) as report:
+        report.write('NÃO COMPROVADO — comparação textual de blocos DDL, não equivalência semântica.\n')
+        for (kind,status),n in sorted(counts.items()):
+            report.write(f'{kind}: {status}: {n}\n')
+        report.write('Pendentes: roles globais, valores de sequências, objetos internos de extensões, análise dos 33 erros, Storage físico e testes funcionais.\n')
+        name=report.name
+    print(pathlib.Path(name).read_text())
+    print('Relatório:',name)
+
+if __name__=='__main__':
+    try:
+        main()
+    except Exception as exc:
+        print('NÃO COMPROVADO — falha:',type(exc).__name__)
+        raise SystemExit(80)
