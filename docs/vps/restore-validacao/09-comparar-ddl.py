@@ -51,6 +51,14 @@ def self_test():
     assert compare(a,a)[('TABLE','equal')]==1
     b=inventory(sample.replace(b'id integer',b'id bigint').splitlines())
     assert compare(a,b)[('TABLE','different')]==1
+    assert compare(a,{})[('TABLE','missing')]==1
+    assert compare({},a)[('TABLE','extra')]==1
+    try:
+        inventory(sample.splitlines()+sample.splitlines())
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('duplicate accepted')
     try:
         inventory([b'garbage'])
     except ValueError:
@@ -91,16 +99,22 @@ def main():
     if state!=b'true supabase/postgres:15.8.1.085':
         raise ValueError("unexpected laboratory container")
     dump=run(['exec',a.container,'sh','-c','PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c default_transaction_read_only=on" pg_dump -w -U supabase_admin -d postgres --schema-only'])
-    dest=inventory(dump.splitlines())
+    dest=inventory(dump.split(b'\n'))
     counts=compare(origin,dest)
+    coverage=collections.Counter(k[0].decode('ascii') for k in origin if k[1]==b'TABLE')
+    if any(coverage[schema]!=n for schema,n in [('public',20),('auth',20),('storage',10)]):
+        raise ValueError('unexpected source table coverage')
     with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',prefix='estrutura-',suffix='.txt',dir=root,delete=False) as report:
         report.write('NÃO COMPROVADO — comparação textual de blocos DDL, não equivalência semântica.\n')
+        for schema,n in sorted(coverage.items()):
+            report.write(f'Origem: {schema}: {n} tabelas\n')
         for (kind,status),n in sorted(counts.items()):
             report.write(f'{kind}: {status}: {n}\n')
         report.write('Pendentes: roles globais, valores de sequências, objetos internos de extensões, análise dos 33 erros, Storage físico e testes funcionais.\n')
         name=report.name
     print(pathlib.Path(name).read_text())
     print('Relatório:',name)
+    raise SystemExit(80)
 
 if __name__=='__main__':
     try:
