@@ -2,7 +2,15 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 3
 # Script: docs/vps/restore-validacao/03-validar-restauracao.sh
-# Versão: v2.2.0
+# Versão: v2.3.0
+# v2.3.0 (0.0.726 — REGRESSÃO PENDENTE desta rodada): INTERFACE DE ARGUMENTOS
+#   DEFINITIVA — o 03 NÃO aceita mais o argumento posicional antigo
+#   (NOME_DO_CONTAINER). Obrigatório e explícito: --container NOME, validado
+#   como NOME de contêiner (inicial [A-Za-z0-9], resto [A-Za-z0-9_.-] — NUNCA
+#   um caminho; nome com "/" é rejeitado na hora, exit 64). É exatamente o
+#   valor CONTAINER=... que o 05 lê do result-file do 02 (v2.4.2). Códigos de
+#   saída existentes preservados (64 = uso/argumento inválido; 66 = objeto
+#   não encontrado; 69/70/71 = ambiente/conexão; 30/31 = papéis, no 04).
 # v2.2.0 (0.0.724): CREDENCIAL UNIFICADA — o 03 aceita --cred-file ARQ (a MESMA
 # senha ALEATÓRIA gerada pelo 02 para esta execução; o 05 lê o caminho do
 # result-file do 02 e repassa). O default fixo antigo foi ABOLIDO: sem --cred-file
@@ -19,7 +27,7 @@
 # FINALIDADE: validar o banco recém-restaurado no contêiner do PASSO 02
 # (default: dpsjur-restore-final) e gravar log + resumo em ARQUIVO.
 #
-#   ./03-validar-restauracao.sh dpsjur-restore-final \
+#   ./03-validar-restauracao.sh --container NOME \
 #       [--diagnostico caminho/do/diagnostico-backup-*.txt] \
 #       [--out DIRETORIO_DE_SAIDA] [--run-id ID] [--incompletudes ARQUIVO] \
 #       [--cred-file ARQUIVO_DE_CREDENCIAL_DO_PASSO_02]
@@ -65,7 +73,7 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="03-validar-restauracao.sh"
-readonly SCRIPT_VERSION="v2.2.0"
+readonly SCRIPT_VERSION="v2.3.0"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly PG_USER="supabase_admin"
 readonly PG_DB="postgres"
@@ -80,9 +88,10 @@ readonly SQL_EXCLUDE_SCHEMA="nspname NOT LIKE 'pg\_%' AND nspname <> 'informatio
 readonly SQL_EXCLUDE_TABLESCHEMA="schemaname NOT LIKE 'pg\_%' AND schemaname <> 'information_schema'"
 
 usage() {
-    printf 'Uso: %s NOME_DO_CONTAINER [--diagnostico ARQUIVO] [--out DIRETORIO] [--run-id ID] [--incompletudes ARQUIVO]\n' "${SCRIPT_NAME}"
+    printf 'Uso: %s --container NOME [--diagnostico ARQUIVO] [--out DIRETORIO] [--run-id ID] [--incompletudes ARQUIVO] [--cred-file ARQ]\n' "${SCRIPT_NAME}"
     printf '\nValidação SOMENTE LEITURA do banco restaurado (passo 02). Grava log + resumo em arquivo.\n'
-    printf '  NOME_DO_CONTAINER  contêiner criado pelo passo 02 (default: %s)\n' "${DEFAULT_CONTAINER}"
+    printf '  --container NOME   NOME do contêiner criado pelo passo 02 (OBRIGATÓRIO;\n'
+    printf '                     validado como NOME — nunca um caminho)\n'
     printf '  --diagnostico      relatório do passo 01 (diagnostico-backup-*.txt) — habilita comparação\n'
     printf '  --out DIRETORIO    onde gravar o relatório (padrão: mesmo diretório do diagnóstico, se informado)\n'
     printf '  --run-id ID        identificador exclusivo da execução (compõe os nomes de arquivo)\n'
@@ -102,22 +111,34 @@ while [ $# -gt 0 ]; do
         --run-id)        shift; RUN_ID="${1:?--run-id requer um identificador}" ;;
         --incompletudes) shift; INCOMP_FILE="${1:?--incompletudes requer um caminho}" ;;
         --cred-file)     shift; CRED_FILE_ARG="${1:?--cred-file requer um arquivo}" ;;
+       --container)     shift; CONTAINER="${1:?--container requer um nome}" ;;
         --help|-h)       usage; exit 0 ;;
         -*)              printf 'Argumento desconhecido: %s\n' "$1" >&2; usage >&2; exit 64 ;;
-        *)
-            if [ -z "${CONTAINER}" ]; then
-                CONTAINER="$1"
-            else
-                printf 'Argumento inesperado: %s\n' "$1" >&2; usage >&2; exit 64
-            fi
-            ;;
+       *)
+           # v2.3.0: nenhum argumento posicional é aceito — o 05 passa --container
+           # (a ambiguidade posicional era a causa do exit 66 real de 07/12/2026).
+           printf 'ERRO: argumento posicional "%s" não é aceito — use --container NOME (NOME de contêiner, nunca um caminho).\n' "$1" >&2
+           usage >&2
+           exit 64
+           ;;
     esac
     shift
 done
 
 if [ -z "${CONTAINER}" ]; then
-    CONTAINER="${DEFAULT_CONTAINER}"
+    printf 'ERRO: --container é obrigatório (NOME do contêiner criado pelo passo 02 — nunca um caminho).\n' >&2
+    usage >&2
+    exit 64
 fi
+# v2.3.0: o contêiner é validado como NOME (padrão Docker), NUNCA como caminho —
+# mesma regra do 02 v2.7.0; o valor vem do result-file do 02 (CONTAINER=...).
+case "${CONTAINER}" in
+    [A-Za-z0-9]*) ;;
+    *) printf 'ERRO: --container exige um NOME de contêiner (começa com letra/dígito; nunca um caminho): %s\n' "${CONTAINER}" >&2; usage >&2; exit 64 ;;
+esac
+case "${CONTAINER}" in
+    *[!A-Za-z0-9_.-]*) printf 'ERRO: --container aceita apenas [A-Za-z0-9_.-] (nome de contêiner, não caminho): %s\n' "${CONTAINER}" >&2; usage >&2; exit 64 ;;
+esac
 if [ -z "${OUT_DIR}" ] && [ -n "${DIAGNOSTICO}" ]; then
     OUT_DIR="$(dirname "${DIAGNOSTICO}")"
 fi
