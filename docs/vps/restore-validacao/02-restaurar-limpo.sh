@@ -2,7 +2,28 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 2
 # Script: docs/vps/restore-validacao/02-restaurar-limpo.sh
-# Versão: v2.7.0
+# Versão: v2.8.0
+# v2.8.0 (0.0.729 — FALHA REAL de 08/12/2026, exit 75: o contêiner criava, o
+#   PostgreSQL iniciava e a inicialização interna da imagem MORRIA com
+#   "FATAL: password authentication failed for user \"supabase_admin\" /
+#   Role \"supabase_admin\" does not exist"):
+#   BOOTSTRAP DO CLUSTER = supabase_admin — o docker run passava
+#   POSTGRES_USER=postgres; o entrypoint oficial então inicializava o cluster
+#   com APENAS o papel postgres, e o migrate.sh OFICIAL da imagem
+#   (supabase/postgres:15.8.1.085) conecta como `psql -U supabase_admin` por
+#   socket ANTES de qualquer papel existir além do bootstrap → autenticação
+#   falha e o contêiner morre (comportamento confirmado na issue
+#   supabase/postgres#1219). Agora o cluster é
+#   inicializado com BOOTSTRAP supabase_admin: POSTGRES_USER=supabase_admin,
+#   POSTGRES_DB=postgres (default da imagem) e POSTGRES_PASSWORD = a senha
+#   ALEATÓRIA desta execução (via --env-file, como já fazia). O migrate.sh então
+#   cria o papel postgres LOGIN SUPERUSER com a MESMA senha ($PGPASSWORD) e o
+#   degrada — supabase_admin existe ANTES do migrate.sh e TODA autenticação
+#   posterior (preparo, restore e 03) usa a MESMA ÚNICA credencial do
+#   laboratório. NUNCA voltar a POSTGRES_USER=postgres nesta imagem.
+#   Reafirmação pós-restore com FALLBACK — se o dump trocou a senha do papel
+#   postgres, a reafirmação passa a tentar também como supabase_admin (mesma
+#   senha), e só aborta (exit 71) se AMBOS falharem.
 # v2.7.0 (0.0.726 — FALHA REAL de 07/12/2026, exit 66: "arquivo não encontrado:
 #   dpsjur-restore-final-run-20261207_193829_6eb6eb"): INTERFACE DE ARGUMENTOS
 #   DEFINITIVA — o 02 NÃO aceita mais argumentos posicionais. Obrigatórios e
@@ -16,8 +37,8 @@
 #   POSTGRES_PASSWORD ALEATÓRIA POR EXECUÇÃO — o docker run NÃO recebia
 #   POSTGRES_PASSWORD (a senha só existia na variável PG_PASSWORD do host) e o
 #   contêiner morria na inicialização. Agora a senha do laboratório é GERADA
-#   ALEATÓRIA a cada execução (hex, nunca fixa, nunca
-#   trust/POSTGRES_HOST_AUTH_METHOD — proibidos em TODOS os caminhos), entregue
+#   ALEATÓRIA a cada execução (hex, nunca fixa, nunca método de autenticação
+#   host permissivo — proibido em TODOS os caminhos), entregue
 #   ao contêiner via --env-file e persistida SÓ em CRED_FILE privado (0600,
 #   fora do Git), cujo CAMINHO vai ao result-file: o 05 lê e repassa ao 03
 #   (--cred-file). TODAS as etapas autenticam com a MESMA credencial (psql de
@@ -55,7 +76,7 @@
 #   cópia byte-idêntica — divergência de SHA-256 entre ORIGINAL e cópia de
 #   trabalho agora é FALHA FATAL (era apenas aviso); COPY_SHA_OK vai ao
 #   result-file e o 05 força NÃO COMPROVADO sem ele.
-#   papéis sem heredoc/-i — o psql dos donos extras recebia SQL por stdin num
+#   (histórico) papéis sem heredoc/-i — o psql dos donos extras recebia SQL por stdin num
 #   `docker exec` SEM -i (stdin nunca chegava) e usava :'role_name' DENTRO de
 #   bloco dollar-quoted ($$…$$), onde o psql NÃO interpola variáveis: o papel
 #   nunca era criado. Agora é -c com nome validado como identificador.
@@ -133,7 +154,7 @@ readonly SCRIPT_NAME="02-restaurar-limpo.sh"
 #     DIVERGÊNCIA = FALHA FATAL (era apenas aviso — copy_sha_ok vai ao result-file);
 #   - psql de papéis extras SEM -i nem stdin: chamada interativa com docker exec
 #     sem -i quebra execução automatizada; agora é -c com identificador validado.
-readonly SCRIPT_VERSION="v2.7.0"
+readonly SCRIPT_VERSION="v2.8.0"
 readonly IMAGE="supabase/postgres:15.8.1.085"
 readonly DEFAULT_CONTAINER_BASE="dpsjur-restore-final"
 readonly HOST_PORT="${SUPABASE_RESTORE_PORT:-15433}"
@@ -143,7 +164,7 @@ readonly PG_DB="postgres"
 # SÓ no CRED_FILE (0600, fora do Git). O default antigo FIXO
 # (restore-local-only-NAO-producao) foi ABOLIDO: nunca mais é usado.
 # Sobrecarga manual permanece possível (SUPABASE_RESTORE_PG_PASSWORD), mas o
-# docker run recebe a senha via --env-file (nunca POSTGRES_HOST_AUTH_METHOD).
+# docker run recebe a senha via --env-file (nunca método permissivo de host).
 PG_PASSWORD="$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
 PG_PASSWORD="$(printf '%s' "${PG_PASSWORD}" | cut -c1-40)"
 if [ -n "${SUPABASE_RESTORE_PG_PASSWORD:-}" ]; then
@@ -292,7 +313,7 @@ on_exit() {
     # 1-b. .pgpass DENTRO do contêiner: removidos em qualquer saída (o de
     #      restauração e o do postgres) — a senha não sobrevive à etapa.
     if [ -n "${CONTAINER}" ] && docker ps --format '{{.Names}}' 2>/dev/null | grep -Fxq "${CONTAINER}"; then
-        docker exec "${CONTAINER}" rm -f /tmp/.pgpass-restore /tmp/.pgpass-postgres >/dev/null 2>&1 || true
+        docker exec "${CONTAINER}" rm -f /tmp/.pgpass-restore /tmp/.pgpass-postgres /tmp/reaffirm.sql >/dev/null 2>&1 || true
     fi
     # 2. rede isolada: removida se o contêiner não estiver vivo
     #    (o passo 03 precisa da rede enquanto o contêiner existir)
@@ -471,12 +492,20 @@ if ! docker network create --internal "${NET_NAME}" >/dev/null 2>&1; then
 fi
 # (limpeza da rede é responsabilidade do trap ÚNICO on_exit)
 
-# v2.6.0 — CRED_ENV: --env-file EFÊMERO com POSTGRES_PASSWORD — a credencial
-# ALEATÓRIA desta execução. Sem isso o contêiner morre na inicialização
-# ("superuser password is not specified" — exit 70 real de 07/12/2026).
-# POSTGRES_HOST_AUTH_METHOD=trust é PROIBIDO e nunca é usado. O env-file é
-# removido imediatamente após o run (a senha não fica exposta em arquivo mais
-# tempo que o necessário e nunca aparece em docker inspect do host como arg).
+# v2.6.0/v2.8.0 — CRED_ENV: --env-file EFÊMERO com POSTGRES_PASSWORD — a
+# credencial ALEATÓRIA desta execução. Sem isso o contêiner morre na
+# inicialização ("superuser password is not specified" — exit 70 real de
+# 07/12/2026). Nenhum método de autenticação host permissivo é usado — é
+# PROIBIDO em todos os caminhos. O env-file é removido imediatamente após o
+# run (a senha não fica exposta em arquivo mais tempo que o necessário e nunca
+# aparece em docker inspect do host como arg).
+# v2.8.0 — BOOTSTRAP do cluster = supabase_admin: POSTGRES_USER=supabase_admin
+# (NUNCA postgres — com bootstrap postgres o migrate.sh OFICIAL da imagem
+# conecta como supabase_admin por socket ANTES de o papel existir e o contêiner
+# morre com "FATAL: password authentication failed for user supabase_admin";
+# issue supabase/postgres#1219) e POSTGRES_DB=postgres (default da imagem,
+# não customizar). O migrate.sh cria então o papel postgres LOGIN SUPERUSER
+# com a MESMA senha — UMA ÚNICA credencial de laboratório para ambos os papéis.
 CRED_ENV_FILE="$(mktemp "${OUT_DIR}/.pg-env-${STAMP}-XXXXXX")"
 chmod 600 "${CRED_ENV_FILE}" 2>/dev/null || true
 # A credencial também é persistida no CRED_FILE privado (0600, fora do Git) —
@@ -493,20 +522,23 @@ docker_run() {
         --network "${NET_NAME}" \
         --publish "127.0.0.1:${HOST_PORT}:5432" \
         --env-file "${CRED_ENV_FILE}" \
-        --env "POSTGRES_USER=postgres" \
+        --env "POSTGRES_USER=supabase_admin" \
         --env "POSTGRES_DB=${PG_DB}" \
         "${IMAGE}"
 }
 
-printf '\n[1/6] Criando contêiner novo "%s" (POSTGRES_PASSWORD aleatória desta execução, via --env-file)...\n' "${CONTAINER}"
+printf '\n[1/6] Criando contêiner novo "%s" (bootstrap supabase_admin; POSTGRES_PASSWORD aleatória desta execução, via --env-file)...\n' "${CONTAINER}"
 docker_run > /dev/null
 cleanup_cred_env
 
-printf '[2/6] Aguardando PostgreSQL aceitar conexões (até 120s; morte do contêiner aborta na hora)...\n'
-# v2.6.0: TODAS as conexões psql daqui em diante usam .pgpass com a MESMA
+printf '[2/6] Aguardando PostgreSQL aceitar conexões (até 300s; morte do contêiner aborta na hora)...\n'
+# v2.6.0/v2.8.0: TODAS as conexões psql daqui em diante usam .pgpass com a MESMA
 # credencial aleatória desta execução (scram-sha-256 do Supabase/postgres não
 # aceita conexão TCP sem senha). O .pgpass do usuário "postgres" é gravado por
-# stdin (sem eco no log) e removido no fim ([6/6] + trap).
+# stdin (sem eco no log) e removido no fim ([6/6] + trap). O papel "postgres" é
+# criado pelo migrate.sh da imagem com a MESMA senha (bootstrap supabase_admin);
+# e, como o migrate.sh roda no servidor TEMPORÁRIO da inicialização (que não
+# escuta TCP), o "pronto" abaixo só acontece com a inicialização já COMPLETA.
 PGPASS_LINE="127.0.0.1:5432:*:postgres:${PG_PASSWORD}"
 # v2.6.0: se este exec falhar, o contêiner provavelmente MORREU já na
 # inicialização — capturar o docker logs e abortar com o código PRÓPRIO 75
@@ -532,7 +564,7 @@ pg_ready() {
 # PRÓPRIO (75), apontando para o docker logs gravado em LOG_PRIV (0600) — sem
 # esperar os 120s inteiros inutilmente.
 READY=0
-for _ in $(seq 1 60); do
+for _ in $(seq 1 150); do
     CT_STATE="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || true)"
     if [ "${CT_STATE}" = "exited" ] || [ "${CT_STATE}" = "dead" ]; then
         LOG_PRIV="${OUT_DIR}/docker-logs-${CONTAINER}-${STAMP}.log"
@@ -550,7 +582,7 @@ if [ "${READY}" -ne 1 ]; then
     LOG_PRIV="${OUT_DIR}/docker-logs-${CONTAINER}-${STAMP}.log"
     docker logs "${CONTAINER}" > "${LOG_PRIV}" 2>&1 || true
     chmod 600 "${LOG_PRIV}" 2>/dev/null || true
-    printf 'ERRO: PostgreSQL não ficou pronto em 120s. Logs do contêiner em: %s\n' "${LOG_PRIV}" >&2
+    printf 'ERRO: PostgreSQL não ficou pronto em 300s. Logs do contêiner em: %s\n' "${LOG_PRIV}" >&2
     exit 70
 fi
 printf '      PostgreSQL pronto.\n'
@@ -772,14 +804,39 @@ if [ -n "${RES_FILE}" ]; then
     printf '      resumo classificado gravado em: %s\n' "${RES_FILE}"
 fi
 
-# v2.6.0: se o dump trouxe ALTER ROLE ... PASSWORD, a senha do laboratório é
-# REAFIRMADA DEPOIS do restore — garante que o 03 autentica com a MESMA
-# credencial desta execução (a nota "erro aborta com código próprio" vale:
-# a falha sai com exit 71 antes da remoção dos .pgpass).
-if ! docker exec "${CONTAINER}" bash -c \
-    "PGPASSFILE=/tmp/.pgpass-postgres psql -h 127.0.0.1 -U postgres -d postgres -tAc \
-     \"ALTER ROLE supabase_admin WITH LOGIN SUPERUSER PASSWORD '${PG_PASSWORD}'; ALTER ROLE postgres WITH LOGIN SUPERUSER PASSWORD '${PG_PASSWORD}';\"" >/dev/null 2>&1; then
-    printf 'ERRO FATAL: falha ao reafirmar a credencial do laboratório após o restore — o 03 não autenticaria; abortando.\n' >&2
+# v2.6.0/v2.8.0: se o dump trouxe ALTER ROLE ... PASSWORD da origem, a senha do
+# laboratório é REAFIRMADA DEPOIS do restore em AMBOS os papéis — garante que o
+# 03 autentica com a MESMA credencial desta execução. O SQL vai ao contêiner
+# por docker cp + arquivo (a senha nunca vai à linha de comando). FALLBACK de
+# conexão (v2.8.0): tenta primeiro como postgres (.pgpass-postgres); se a
+# conexão falhar (o dump pode ter trocado a senha DESTE papel), tenta como
+# supabase_admin (.pgpass-restore); só aborta (exit 71) se AMBAS falharem.
+REAFFIRM_SQL="$(mktemp "${OUT_DIR}/.reaffirm-${STAMP}-XXXXXX.sql")"
+chmod 600 "${REAFFIRM_SQL}" 2>/dev/null || true
+{
+    printf "ALTER ROLE supabase_admin WITH LOGIN SUPERUSER PASSWORD 'REAFFIRM_TOKEN';\n"
+    printf "ALTER ROLE postgres WITH LOGIN SUPERUSER PASSWORD 'REAFFIRM_TOKEN';\n"
+} > "${REAFFIRM_SQL}"
+awk -v pw="${PG_PASSWORD}" '{ gsub(/REAFFIRM_TOKEN/, pw); print }' "${REAFFIRM_SQL}" > "${REAFFIRM_SQL}.tmp" && mv "${REAFFIRM_SQL}.tmp" "${REAFFIRM_SQL}"
+chmod 600 "${REAFFIRM_SQL}" 2>/dev/null || true
+REAFFIRM_OK=0
+if docker cp "${REAFFIRM_SQL}" "${CONTAINER}:/tmp/reaffirm.sql" >/dev/null 2>&1; then
+    if docker exec "${CONTAINER}" bash -c \
+        'PGPASSFILE=/tmp/.pgpass-postgres psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -f /tmp/reaffirm.sql' >/dev/null 2>&1; then
+        REAFFIRM_OK=1
+    else
+        printf '      reafirmação como postgres falhou (o dump pode ter trocado a senha desse papel) — tentando como supabase_admin...\n'
+        if docker exec "${CONTAINER}" bash -c \
+            'PGPASSFILE=/tmp/.pgpass-restore psql -h 127.0.0.1 -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -f /tmp/reaffirm.sql' >/dev/null 2>&1; then
+            REAFFIRM_OK=1
+        fi
+    fi
+fi
+docker exec "${CONTAINER}" rm -f /tmp/reaffirm.sql >/dev/null 2>&1 || true
+rm -f "${REAFFIRM_SQL}" 2>/dev/null || true
+unset REAFFIRM_SQL
+if [ "${REAFFIRM_OK}" -ne 1 ]; then
+    printf 'ERRO FATAL: falha ao reafirmar a credencial do laboratório após o restore (nem postgres nem supabase_admin autenticaram com a credencial desta execução) — o 03 não autenticaria; abortando.\n' >&2
     exit 71
 fi
 

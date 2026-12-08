@@ -15,7 +15,7 @@ acontecem na máquina do Douglas. Nada aqui declara recuperação validada.
 | Script | Papel |
 |--------|-------|
 | `01-diagnostico-backup.sh` | inventário da ORIGEM, lido do próprio `.sql.gz` (sem banco). Relatório `diagnostico-backup-run-<ID>.txt`. |
-| `02-restaurar-limpo.sh` | contêiner EFÊMERO novo, rede isolada, pg_net off; restaura de CÓPIA de trabalho byte-idêntica ao ORIGINAL (SHA-256 conferido; divergência é FALHA FATAL, exit 71 no próprio 02); log com `run-<ID>` no nome e **resumo classificado** (PSQL_RC, ERROS_TOTAL, ERROS_AMBIENTAIS, ERROS_NAO_CLASSIFICADAS, **COPY_SHA_OK**). |
+| `02-restaurar-limpo.sh` | contêiner EFÊMERO novo (bootstrap `supabase_admin` — ver seção "Design da credencial"), rede isolada, pg_net off; restaura de CÓPIA de trabalho byte-idêntica ao ORIGINAL (SHA-256 conferido; divergência é FALHA FATAL, exit 71 no próprio 02); log com `run-<ID>` no nome e **resumo classificado** (PSQL_RC, ERROS_TOTAL, ERROS_AMBIENTAIS, ERROS_NAO_CLASSIFICADAS, **COPY_SHA_OK**). |
 | `03-validar-restauracao.sh` | validação SOMENTE LEITURA do banco restaurado + comparação origem×destino; grava **arquivo de incompletudes** no caminho pedido pelo 05 (contadores + COMPARACAO_RODOU). |
 | `05-auditoria-completa.sh` | **orquestrador** (UM comando): roda 06 → 01 → 02 → 03 → veredito. |
 | `06-baixar-backup-vps.sh` | download SCP **somente-leitura** do backup mais recente da VPS (ssh: `ls`, `sha256sum`, `stat`; scp de download). Valida gzip+SHA antes/depois e publica em `~/dpsjur-auditoria/backups/` com `run-<ID>` no nome e um `.sha256` DE LADO. É o passo que ALIMENTA o 05. |
@@ -120,7 +120,7 @@ O que o UM comando faz, em ordem:
    `run-<ID>` (ex.: `dpsjur-restore-final-run-<ID>` — colisão com contêineres
    de tentativas anteriores é impossível), porta 127.0.0.1:15433, papéis+
    extensões; **POSTGRES_PASSWORD ALEATÓRIA por execução** (via `--env-file`
-   efêmero; nunca `POSTGRES_HOST_AUTH_METHOD=trust`); restaura de CÓPIA de
+   efêmero — ver "Design da credencial" abaixo); restaura de CÓPIA de
    trabalho (o original nunca é escrito; SHA-256 antes/depois e cópia
    byte-idêntica); `ON_ERROR_STOP=0` — por isso o 02 **classifica cada erro
    efetivo** no resumo (o psql retorna 0 mesmo com erros) e o 05 exige

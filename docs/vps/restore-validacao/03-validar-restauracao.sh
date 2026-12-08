@@ -2,7 +2,14 @@
 # ==============================================================================
 # DPSjur — VALIDAÇÃO DE RESTAURAÇÃO · PASSO 3
 # Script: docs/vps/restore-validacao/03-validar-restauracao.sh
-# Versão: v2.3.0
+# Versão: v2.3.1
+# v2.3.1 (0.0.729 — correção de TEXTO do comentário v2.2.0, nenhuma lógica
+#   mudada): o comentário antigo dizia que, sem credencial, o 03 usava um
+#   "modo socket sem senha" interno. A imagem supabase/postgres NÃO tem isso:
+#   o pg_hba dela exige scram-sha-256 até no socket local do supabase_admin.
+#   O comportamento real (desde a v2.3.0) é: sem --cred-file e sem
+#   SUPABASE_RESTORE_PG_PASSWORD, o 03 ABORTA (exit 66) — agora documentado
+#   corretamente, sem sugerir um modo que não existe.
 # v2.3.0 (0.0.726 — REGRESSÃO PENDENTE desta rodada): INTERFACE DE ARGUMENTOS
 #   DEFINITIVA — o 03 NÃO aceita mais o argumento posicional antigo
 #   (NOME_DO_CONTAINER). Obrigatório e explícito: --container NOME, validado
@@ -14,9 +21,9 @@
 # v2.2.0 (0.0.724): CREDENCIAL UNIFICADA — o 03 aceita --cred-file ARQ (a MESMA
 # senha ALEATÓRIA gerada pelo 02 para esta execução; o 05 lê o caminho do
 # result-file do 02 e repassa). O default fixo antigo foi ABOLIDO: sem --cred-file
-# e sem SUPABASE_RESTORE_PG_PASSWORD, o 03 usa o modo SOCKET SEM SENHA (que
-# depende do trust interno do contêiner, sem nenhuma senha fixa no kit) — se o
-# socket falhar, o TCP aborta com erro claro; NUNCA mais uma senha hardcoded.
+# e sem SUPABASE_RESTORE_PG_PASSWORD o 03 ABORTA (exit 66) — não existe modo
+# sem credencial: o pg_hba da imagem Supabase exige scram-sha-256 até no socket
+# local; NUNCA mais uma senha hardcoded.
 # A senha é gravada no .pgpass EFÊMERO dentro do contêiner (por stdin, sem eco)
 # e nunca aparece em stdout, log ou relatório.
 # v2.1.0 (0.0.718): as DUAS chamadas printf com formato iniciado por hífen
@@ -54,8 +61,12 @@
 # CONEXÃO: docker exec DENTRO do próprio contêiner (psql -U supabase_admin).
 # Ordem: socket local → TCP 127.0.0.1 com a senha de --cred-file /
 # SUPABASE_RESTORE_PG_PASSWORD no .pgpass efêmero (gravado por stdin, sem eco).
-# Sem credencial disponível e sem socket, ABORTA com código 70 (não há mais
-# senha fixa de contingência). Nada sai da máquina local; senha nunca vai ao log.
+# Sem credencial (--cred-file/env), o 03 ABORTA (exit 66) — o pg_hba da imagem
+# Supabase exige scram-sha-256 até no socket local, então não existe conexão
+# sem senha. Nada sai da máquina local; senha nunca vai ao log.
+# v2.3.1: o papel supabase_admin é o BOOTSTRAP do cluster (POSTGRES_USER do
+# docker run do 02) e o papel postgres é criado pelo migrate.sh da imagem com
+# a MESMA senha — a credencial única do laboratório autentica ambos.
 #
 # SAÍDA: relatório completo em arquivo (validacao-restauracao-<container>-
 # <data>.txt) + resumo no stdout. COPIAR O ARQUIVO E COLAR DE VOLTA NO CHAT —
@@ -73,7 +84,7 @@ set -o pipefail
 umask 077
 
 readonly SCRIPT_NAME="03-validar-restauracao.sh"
-readonly SCRIPT_VERSION="v2.3.0"
+readonly SCRIPT_VERSION="v2.3.1"
 readonly DEFAULT_CONTAINER="dpsjur-restore-final"
 readonly PG_USER="supabase_admin"
 readonly PG_DB="postgres"
