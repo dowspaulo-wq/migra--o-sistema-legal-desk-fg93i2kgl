@@ -21,6 +21,8 @@ import { Check } from 'lucide-react'
 import useLegalStore from '@/stores/useLegalStore'
 import { isTaskDone, canonicalTaskStatus } from '@/lib/taskStatus'
 import { TaskDescriptionEntriesList } from '@/components/TaskDescriptionEntriesList'
+import { TaskAuditHistory } from '@/components/TaskAuditHistory'
+import { useTaskAudit } from '@/hooks/use-task-audit'
 import { canEditPrazoLimite } from '@/lib/permissions'
 
 const TASK_DRAFT_KEY = 'task_draft'
@@ -73,6 +75,17 @@ export function TaskDialog({
   const [formData, setFormData] = useState<any>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [submitAttempted, setSubmitAttempted] = useState(false)
+
+  // Histórico de auditoria (assinaturas): carregado automaticamente para tarefas existentes
+  const isExistingTask = open && !formData.isNew && !!data?.id
+  const audit = useTaskAudit(isExistingTask ? data?.id : null)
+  const reloadAudit = audit.reload
+  useEffect(() => {
+    if (open && !formData.isNew && data?.id) {
+      reloadAudit()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, data?.id])
 
   useEffect(() => {
     if (open && data) {
@@ -610,6 +623,19 @@ export function TaskDialog({
               <TaskDescriptionEntriesList taskId={data?.id} legacyDescription={data?.description} />
             )}
           </div>
+
+          {/* Histórico de lançamentos ("assinaturas"): gerado automaticamente pelo sistema,
+              somente leitura — sem campo editável pelo usuário */}
+          {!formData.isNew && (
+            <div className="space-y-2 border-t pt-4">
+              <Label className="font-medium">Histórico</Label>
+              <TaskAuditHistory
+                entries={audit.entries}
+                isLoading={audit.isLoading}
+                error={audit.error}
+              />
+            </div>
+          )}
         </div>
 
         <DialogFooter className="flex justify-between w-full sm:justify-between">
