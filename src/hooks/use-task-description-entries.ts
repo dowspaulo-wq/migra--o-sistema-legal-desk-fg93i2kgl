@@ -13,6 +13,12 @@ import { useToast } from '@/hooks/use-toast'
  * - só Admin/Master pode EDITAR ou EXCLUIR lançamento antigo.
  * - cada lançamento leva assinatura: autor e datas de inserção/edição
  *   (preenchidas por trigger no banco).
+ *
+ * taskId só é válido quando é um id uuid real do Supabase (36 chars). Valores
+ * provisórios ("none", ids temporários do mock/local) fazem a consulta falhar
+ * no servidor (invalid input syntax for uuid) e disparavam o toast
+ * "Não foi possível carregar os lançamentos da descrição" ao abrir o
+ * formulário — por isso são tratados como "sem lançamentos", sem erro.
  */
 export interface TaskDescriptionEntry {
   id: string
@@ -26,14 +32,25 @@ export interface TaskDescriptionEntry {
   updated_at: string | null
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Só ids uuid reais do Supabase são consultáveis; qualquer outra coisa, não. */
+function isRealUuid(value?: string | null): value is string {
+  return typeof value === 'string' && UUID_RE.test(value.trim())
+}
+
 export function useTaskDescriptionEntries(taskId?: string | null) {
   const { toast } = useToast()
   const [entries, setEntries] = useState<TaskDescriptionEntry[]>([])
   const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    if (!taskId) {
+    if (!isRealUuid(taskId)) {
+      // Tarefa ainda não persistida (id provisório/mock) ou id ausente: nada a
+      // carregar — NÃO é erro, não deve disparar o toast de falha.
       setEntries([])
+      setError(null)
       return
     }
     setIsLoading(true)
@@ -46,13 +63,12 @@ export function useTaskDescriptionEntries(taskId?: string | null) {
 
       if (error) throw error
       setEntries((data as any) || [])
+      setError(null)
     } catch (err: any) {
       console.error('Erro ao carregar lançamentos da descrição:', err)
-      toast({
-        title: 'Erro',
-        description: 'Não foi possível carregar os lançamentos da descrição.',
-        variant: 'destructive',
-      })
+      // Sinaliza o erro ao componente (que exibe inline, sem toast duplicado
+      // e sem depender do ciclo de vida do toast global).
+      setError('Não foi possível carregar os lançamentos da descrição.')
       setEntries([])
     } finally {
       setIsLoading(false)
@@ -66,7 +82,7 @@ export function useTaskDescriptionEntries(taskId?: string | null) {
   /** Insere um novo lançamento (qualquer usuário). */
   const addEntry = useCallback(
     async (content: string): Promise<boolean> => {
-      if (!taskId) return false
+      if (!isRealUuid(taskId)) return false
       const clean = content.trim()
       if (!clean) return false
 
@@ -138,5 +154,5 @@ export function useTaskDescriptionEntries(taskId?: string | null) {
     }
   }, [])
 
-  return { entries, isLoading, reload: load, addEntry, updateEntry, deleteEntry }
+  return { entries, isLoading, error, reload: load, addEntry, updateEntry, deleteEntry }
 }

@@ -19,8 +19,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Plus, Pencil, Trash2, Loader2 } from 'lucide-react'
-import { formatSafeDateTime } from '@/lib/utils'
+import { Plus, Pencil, Trash2, Loader2, AlertCircle } from 'lucide-react'
+import { formatSafeDateTime, stripHtml } from '@/lib/utils'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { canEditTaskEntry } from '@/lib/permissions'
 import {
   useTaskDescriptionEntries,
@@ -49,7 +50,7 @@ export function TaskDescriptionEntriesList({
   const currentUser = state?.currentUser
   const canEditOld = canEditTaskEntry(currentUser)
 
-  const { entries, isLoading, reload, addEntry, updateEntry, deleteEntry } =
+  const { entries, isLoading, error, reload, addEntry, updateEntry, deleteEntry } =
     useTaskDescriptionEntries(taskId)
 
   const [newContent, setNewContent] = useState('')
@@ -64,8 +65,10 @@ export function TaskDescriptionEntriesList({
     setEditingId(null)
   }, [taskId])
 
-  const legacyText = (legacyDescription || '').trim()
-  const hasLegacy = Boolean(legacyText)
+  // Texto antigo da descrição em HTML cru (ex.: de editor rico) também é exibido limpo.
+  const legacyRaw = (legacyDescription || '').trim()
+  const hasLegacy = Boolean(legacyRaw)
+  const legacyText = /<[^>]+>|&[a-z]+;/i.test(legacyRaw) ? stripHtml(legacyRaw) : legacyRaw
 
   const handleAdd = async () => {
     const clean = newContent.trim()
@@ -82,6 +85,16 @@ export function TaskDescriptionEntriesList({
   const handleStartEdit = (entry: TaskDescriptionEntry) => {
     setEditingId(entry.id)
     setEditContent(entry.content)
+  }
+
+  /**
+   * Lançamentos antigos podem ter sido gravados com marcação HTML (ex.: de um
+   * editor rico) — o CSS inline de Tailwind (--tw-*) vira texto visível na
+   * listagem, como no bug relatado. Renderiza sempre como texto puro.
+   */
+  const entryText = (entry: TaskDescriptionEntry) => {
+    const raw = entry.content || ''
+    return /<[^>]+>|&[a-z]+;/i.test(raw) ? stripHtml(raw) : raw
   }
 
   const handleSaveEdit = async () => {
@@ -124,11 +137,24 @@ export function TaskDescriptionEntriesList({
         </div>
       )}
 
-      {!isLoading && entries.length === 0 && !hasLegacy && (
+      {!isLoading && !error && entries.length === 0 && !hasLegacy && (
         <p className="text-sm text-muted-foreground">Nenhum lançamento ainda.</p>
       )}
 
-      <ul className="space-y-2">
+      {error && (
+        <Alert variant="destructive" role="alert">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>Não foi possível carregar os lançamentos da descrição.</AlertTitle>
+          <AlertDescription>
+            Verifique sua conexão e tente novamente.
+            <Button type="button" variant="outline" size="sm" className="ml-2" onClick={reload}>
+              Tentar novamente
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <ul className="space-y-2" aria-busy={isLoading}>
         {entries.map((entry) => (
           <li key={entry.id} className="rounded-md border p-3 text-sm space-y-1">
             {editingId === entry.id ? (
@@ -158,7 +184,7 @@ export function TaskDescriptionEntriesList({
               </div>
             ) : (
               <>
-                <p className="whitespace-pre-wrap">{entry.content}</p>
+                <p className="whitespace-pre-wrap">{entryText(entry)}</p>
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs text-muted-foreground">{signature(entry)}</p>
                   {canEditOld && (
