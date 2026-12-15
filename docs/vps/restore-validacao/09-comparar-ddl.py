@@ -44,6 +44,31 @@ def compare(a,b):
         counts[(k[1].decode('ascii'),status)] += 1
     return counts
 
+def detail(a,b):
+    # Owner-independent identity; ambiguous identities remain unresolved.
+    left=collections.defaultdict(list)
+    right=collections.defaultdict(list)
+    for k in a:
+        left[k[:3]].append(k)
+    for k in b:
+        right[k[:3]].append(k)
+    for ident in sorted(left.keys() | right.keys()):
+        x,y=left[ident],right[ident]
+        if len(x)>1 or len(y)>1:
+            status='IDENTIDADE AMBIGUA'
+        elif not x:
+            status='ADICIONAL'
+        elif not y:
+            status='AUSENTE NO INVENTARIO'
+        elif x[0][3]!=y[0][3]:
+            status='PROPRIETARIO DIFERENTE; DDL A REVISAR'
+        elif a[x[0]]!=b[y[0]]:
+            status='DDL TEXTUAL DIFERENTE'
+        else:
+            continue
+        # Metadata only, no SQL bodies or row values.
+        yield status+' | '+repr(tuple(v.decode('utf-8','replace') for v in ident))
+
 def self_test():
     sample = b'-- Name: t; Type: TABLE; Schema: public; Owner: postgres\n--\nCREATE TABLE public.t (id integer);\n-- Name: t; Type: TABLE DATA; Schema: public; Owner: postgres\nCOPY public.t (id) FROM stdin;\n1\n\\.\n'
     a=inventory(sample.splitlines())
@@ -51,6 +76,11 @@ def self_test():
     assert compare(a,a)[('TABLE','equal')]==1
     b=inventory(sample.replace(b'id integer',b'id bigint').splitlines())
     assert compare(a,b)[('TABLE','different')]==1
+    assert list(detail(a,a))==[]
+    assert 'DDL TEXTUAL DIFERENTE' in next(detail(a,b))
+    changed={k[:3]+(b'other_owner',):v for k,v in a.items()}
+    assert 'PROPRIETARIO DIFERENTE' in next(detail(a,changed))
+    assert 'AUSENTE NO INVENTARIO' in next(detail(a,{}))
     assert compare(a,{})[('TABLE','missing')]==1
     assert compare({},a)[('TABLE','extra')]==1
     try:
@@ -116,6 +146,9 @@ def main():
             report.write(f'Origem: {schema}: {n} tabelas\n')
         for (kind,status),n in sorted(counts.items()):
             report.write(f'{kind}: {status}: {n}\n')
+        report.write('\nDivergencias nominais (metadados; nao equivalencia semantica):\n')
+        for item in detail(origin,dest):
+            report.write(item+'\n')
         report.write('Roles investigadas presentes: '+probes.decode().strip()+'/2\n')
         report.write('Pendentes: roles globais, valores de sequências, objetos internos de extensões, análise dos 33 erros, Storage físico e testes funcionais.\n')
         name=report.name
