@@ -1,42 +1,47 @@
-# DPSjur — Correção no VPS: Lançamentos de Descrição + Histórico/Auditoria de Tarefas
+# DPSjur — Correção no VPS: Colunas de Tasks (prazoLimite) + Lançamentos + Histórico
 
-Guia de aplicação no **banco de produção do VPS** (Hostinger · EasyPanel · Supabase Self-Hosted) das migrations de **Lançamentos da Descrição da Tarefa** e do **Histórico/Auditoria de Tarefas**, que existem apenas no Supabase da nuvem.
+Guia de aplicação no **banco de produção do VPS** (Hostinger · EasyPanel · Supabase Self-Hosted) do schema de tarefas que o app espera e que falta no banco self-hosted — resolve de forma definitiva o erro:
+
+> _"Erro ao salvar — `Could not find the 'prazoLimite' column of 'tasks' in the schema cache`"_
+> _"quando eu tento incluir um novo texto, não salva"_
 
 ---
 
 ## 🔍 Contexto do Problema e Causa Raiz
 
-Ao abrir o formulário de uma tarefa em `https://sistema.advdouglaspsantos.com.br/processos/...`, o app exibe:
+O deploy do EasyPanel atualiza o **app**, mas **nunca aplica migrations de banco**. O script 14 (commit 0.0.734) já criava `task_description_entries` e `task_audit` no VPS, mas **não cobria colunas de `tasks`** — por isso o erro de `prazoLimite` continuou e o salvar da tarefa (INSERT/UPDATE em `tasks`) segue falhando.
 
-> _"Não foi possível carregar os lançamentos da descrição"_
-> _Erro: `Could not find the table 'public.task_description_entries' in the schema cache`_
+**Comparação feita nesta rodada (código do app × Supabase da nuvem dagtlwojkqyivnjgveda):** o app usa em `public.tasks` exatamente **15 colunas** (`id, title, description, dueDate, status, priority, responsibleId, relatedProcessId, created_at, type, clientId, internalNotes, created_by, completed_by, prazoLimite`). Na nuvem todas existem — **o schema da nuvem é a referência correta e o app não precisa de nenhuma mudança de código**. No VPS falta (no mínimo) `prazoLimite`; o script 15 garante todas.
 
-**Causa raiz:** as migrations foram homologadas apenas no Supabase da **nuvem** conectado a este repositório. O banco **self-hosted do VPS** é uma instância **separada** e nunca as recebeu — o deploy do EasyPanel atualiza o **app**, mas **nunca aplica migrations de banco automaticamente**.
+**`prazoLimite` é `text`** (não é `date` nem `timestamp`): o app grava string livre, e a migration `20261205000000_master_role_prazo_limite_lancamentos.sql` cria a coluna como `text`.
 
-O script `docs/vps/14-lancamentos-historico-tarefas-vps.sh` resolve de ponta a ponta de forma **100% segura, não destrutiva e estritamente idempotente**.
-
----
-
-## 📦 O que o script executa (conjunto exato de migrations)
-
-| Migration do repositório                                                      | O que vai para o VPS                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `supabase/migrations/20261205000000_master_role_prazo_limite_lancamentos.sql` | **Apenas itens 2 e 3**: coluna `tasks.prazoLimite` + trigger `trg_guard_task_prazo_limite` (só Admin/Master altera) e a tabela `task_description_entries` completa (colunas, índice, RLS/policies, trigger `trg_signature_task_desc_entries`). As funções helper `fn_is_master` e `fn_is_admin_or_master` são criadas/atualizadas via `CREATE OR REPLACE` por serem pré-requisito das policies. O item 1 (role Master) e os itens 4/5 (policies de settings/profiles) **não são tocados** para não alterar permissões já vigentes no VPS. |
-| `supabase/migrations/20261212110000_task_audit.sql`                           | **Completa**: tabela `task_audit` (com CHECK de `action`), índice `idx_task_audit_task`, funções `fn_task_audit_immutable`, `fn_task_audit_diff`, `fn_task_audit_log`, `fn_task_audit_log_entries`, triggers `trg_task_audit_tasks`, `trg_task_audit_task_desc_entries` e `trg_task_audit_immutable` (imutabilidade), policies RLS `authenticated_select_task_audit` e `service_role_delete_task_audit`.                                                                                                                                  |
-| `supabase/migrations/20261214120000_reload_pgrst_schema_cache.sql`            | `NOTIFY pgrst, 'reload schema';` para o PostgREST revalidar o cache de schema (o erro "in the schema cache" é exatamente isso).                                                                                                                                                                                                                                                                                                                                                                                                           |
-
-Além disso: `GRANT`s para `authenticated` e `service_role` nas duas tabelas, e restart do contêiner PostgREST quando encontrado (reforço do NOTIFY).
+**Se você ainda NÃO rodou o script 14**, o script 15 também cobre tudo dele — pode rodar **somente o 15**.
 
 ---
 
-## 🛡️ Garantias do Script
+## 🛡️ Garantias do Script 15
 
-1. **Eleição automática do banco**: varre todos os contêineres Docker e elege o contêiner/banco com mais registros em `public.clients` e `public.cases` — evita bancos de template ou contêineres secundários vazios.
-2. **Dump de segurança ANTES de qualquer SQL**: `pg_dump --data-only --column-inserts` das tabelas `task_description_entries` e `task_audit` (quando já existirem), salvo em `/root/dpsjur-task-lancamentos-backup-<timestamp>.sql` com **permissão 600**. Se o dump falhar, o script **aborta sem aplicar nada**.
-3. **SQL não destrutivo e idempotente**: apenas `CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, `CREATE OR REPLACE FUNCTION`, `CREATE INDEX IF NOT EXISTS`, `DROP POLICY IF EXISTS` + `CREATE POLICY` e `DROP TRIGGER IF EXISTS` + `CREATE TRIGGER`. **Nenhum `DROP TABLE`, `DROP COLUMN`, `TRUNCATE` ou `DELETE`.**
-4. **Imutabilidade de `task_audit` preservada**: o trigger `trg_task_audit_immutable` (que bloqueia `UPDATE`/`DELETE`) é recriado e **fica ATIVO ao final** — a conferência final falha (exit 40) caso ele esteja ausente ou desabilitado. A policy `service_role_delete_task_audit` (exceção para backup/restauração) também é recriada.
-5. **Sem `|| true` mascarando falha crítica**: falha no dump → exit 20; falha no SQL → exit 30; falha na conferência → exit 40.
-6. **Conferência rigorosa pós-execução**: 9 itens validados com `[OK]/[FALHA]` no contêiner/banco/eleições corretos.
+1. **Eleição automática do banco**: varre todos os contêineres Docker e elege o contêiner/banco com mais registros em `public.clients` e `public.cases` — evita bancos de template ou contêineres secundários vazios (regra do projeto: nunca hardcodar o banco vazio).
+2. **Dump de segurança ANTES de qualquer SQL**: `pg_dump --data-only --column-inserts` das tabelas `tasks`, `task_description_entries` e `task_audit` (as que existirem), salvo em `/root/dpsjur-tasks-prazolimite-backup-<timestamp>.sql` com **permissão 600**. Se o dump falhar, o script **aborta sem aplicar nada** (exit 20).
+3. **SQL não destrutivo e 100% idempotente**: apenas `ADD COLUMN IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE FUNCTION`, `CREATE INDEX IF NOT EXISTS`, `DROP POLICY IF EXISTS` + `CREATE POLICY` e `DROP TRIGGER IF EXISTS` + `CREATE TRIGGER`. **Nenhum `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `DELETE` ou `UPDATE` de dados.**
+4. **Transação única**: todo o SQL roda dentro de `BEGIN ... COMMIT` com `ON_ERROR_STOP=1` — se qualquer instrução falhar, **nada é aplicado** (exit 30).
+5. **`ADD COLUMN IF NOT EXISTS` nunca altera coluna existente** — se a coluna já existir no VPS com outro tipo, ela é preservada como está.
+6. **Imutabilidade de `task_audit` preservada**: `trg_task_audit_immutable` é recriado e **fica ATIVO ao final** — a conferência falha (exit 40) caso esteja ausente ou desabilitado. A policy `service_role_delete_task_audit` (exceção para backup/restauração do VPS) também é recriada.
+7. **Sem `|| true` mascarando falha crítica**: falha no dump → exit 20; falha no SQL → exit 30; falha na conferência → exit 40.
+8. **Conferência rigorosa pós-execução**: 11 itens validados com `[OK]/[FALHA]` no mesmo contêiner/banco eleitos — cobre as 15 colunas de tasks, o guard do `prazoLimite`, as duas tabelas de tarefas, triggers, policies e índices.
+
+---
+
+## 📦 O que o script 15 executa (e de qual migration vem)
+
+| Parte do SQL no script                                                                                                                                                                                                       | Origem no repositório                                                                                              |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| **A** — 15 colunas de `public.tasks` via `ADD COLUMN IF NOT EXISTS` (`prazoLimite text` + as outras 14, com `NOT NULL DEFAULT` nas obrigatórias), PK idempotente, FKs só se ausentes, índices de `completed_by`/`created_by` | `src/lib/supabase/types.ts` (schema da nuvem) + `20261205000000...sql` (item 2)                                    |
+| **B** — Funções helper `fn_is_master`, `fn_is_admin_or_master` (pré-requisito das policies) e o guard `trg_guard_task_prazo_limite` (só Admin/Master define/altera prazo limite)                                             | `20261205000000...sql` (itens 2 e helper — item 1/role Master e policies de settings/profiles **não são tocados**) |
+| **C** — Tabela `task_description_entries` completa (9 colunas, índice, RLS/policies, trigger de assinatura)                                                                                                                  | `20261205000000...sql` (item 3)                                                                                    |
+| **D** — Tabela `task_audit` completa (9 colunas, CHECK de `action`, índice, funções de diff/log, triggers de auditoria e de imutabilidade, policies RLS)                                                                     | `20261212110000_task_audit.sql` (completa)                                                                         |
+| **E** — `GRANT`s para `authenticated` e `service_role`                                                                                                                                                                       | Padrão das migrations                                                                                              |
+| **F** — `NOTIFY pgrst, 'reload schema'` + restart do contêiner PostgREST quando encontrado (o erro "in the schema cache" é exatamente o cache desatualizado)                                                                 | `20261214120000_reload_pgrst_schema_cache.sql`                                                                     |
 
 ---
 
@@ -53,31 +58,33 @@ ssh root@2.25.181.69
 ### 2. Comando único — baixar e executar (copie e cole)
 
 ```bash
-cd /root && curl -fsSL -o 14-lancamentos-historico-tarefas-vps.sh "https://raw.githubusercontent.com/dowspaulo-wq/migra--o-sistema-legal-desk-fg93i2kgl/main/docs/vps/14-lancamentos-historico-tarefas-vps.sh" && bash /root/14-lancamentos-historico-tarefas-vps.sh
+cd /root && curl -fsSL -o 15-prazolimite-tasks-vps.sh "https://raw.githubusercontent.com/dowspaulo-wq/migra--o-sistema-legal-desk-fg93i2kgl/main/docs/vps/15-prazolimite-tasks-vps.sh" && bash /root/15-prazolimite-tasks-vps.sh
 ```
 
-_(Alternativa via Git, caso o repositório já esteja clonado no VPS: `cd /root/migra--o-sistema-legal-desk-fg93i2kgl && git pull && bash docs/vps/14-lancamentos-historico-tarefas-vps.sh`)_
+_(Alternativa via Git, caso o repositório já esteja clonado no VPS: `cd /root/migra--o-sistema-legal-desk-fg93i2kgl && git pull && bash docs/vps/15-prazolimite-tasks-vps.sh`)_
 
 ---
 
 ## ✅ O que esperar na tela de sucesso
 
-Ao finalizar, você verá o checklist com os 9 itens marcados como **[OK]**:
+Ao finalizar, você verá o checklist com os **11 itens** marcados como **[OK]**:
 
 ```text
 [5/5] Conferência do schema no PostgreSQL:
-   - 1. Tabela 'task_description_entries':  EXISTE [OK]
-   - 2. Tabela 'task_audit':                EXISTE [OK]
-   - 3. Coluna tasks.'prazoLimite':         EXISTE [OK]
-   - 4. Colunas em 'task_description_entries': 9/9 colunas verificadas [OK]
-   - 5. Colunas em 'task_audit':            9/9 colunas verificadas [OK]
-   - 6. Triggers (5 esperados):             5/5 triggers verificados [OK]
-   - 7. Imutabilidade task_audit ATIVA:     trg_task_audit_immutable ativo [OK]
-   - 8. Policies RLS (6 esperadas):         6/6 policies verificadas [OK]
-   - 9. Índices (2 esperados):              2/2 índices verificados [OK]
+   - 1. Colunas de tasks (15 usadas pelo app): 15/15 colunas verificadas [OK]
+   - 2. Coluna tasks.'prazoLimite':            EXISTE [OK]
+   - 3. Trigger guard prazoLimite ATIVO:       trg_guard_task_prazo_limite ativo [OK]
+   - 4. Tabela 'task_description_entries':     EXISTE [OK]
+   - 5. Tabela 'task_audit':                   EXISTE [OK]
+   - 6. Colunas em 'task_description_entries': 9/9 colunas verificadas [OK]
+   - 7. Colunas em 'task_audit':               9/9 colunas verificadas [OK]
+   - 8. Triggers (5 esperados):                5/5 triggers verificados [OK]
+   - 9. Imutabilidade task_audit ATIVA:        trg_task_audit_immutable ativo [OK]
+   - 10. Policies RLS (6 esperadas):           6/6 policies verificadas [OK]
+   - 11. Índices (4 esperados):                4/4 índices verificados [OK]
 
 =====================================================================
-🎉 LANÇAMENTOS DE DESCRIÇÃO + HISTÓRICO DE TAREFAS PRONTOS NO VPS!
+🎉 COLUNAS DE TASKS (prazoLimite) + LANÇAMENTOS + HISTÓRICO PRONTOS!
 =====================================================================
 ```
 
@@ -85,26 +92,27 @@ Ao finalizar, você verá o checklist com os 9 itens marcados como **[OK]**:
 
 ## 🔄 Teste de Idempotência
 
-O script foi projetado para ser executado quantas vezes forem necessárias. Se você rodar o comando uma segunda vez consecutiva, ele detecta que as estruturas já existem, **não duplica nenhum trigger/policy/índice** (todos usam `DROP ... IF EXISTS` + `CREATE`, ou `IF NOT EXISTS`) e conclui novamente com status **[OK]**. Rodar de novo **não desativa** a imutabilidade de `task_audit` — pelo contrário, garante que `trg_task_audit_immutable` esteja ativo.
+O script pode ser executado quantas vezes forem necessárias. Na segunda execução ele detecta que as estruturas já existem (`IF NOT EXISTS` / `DROP IF EXISTS` + `CREATE`), **não duplica nada** e conclui novamente com todos os itens **[OK]**. Rodar de novo **não desativa** a imutabilidade de `task_audit` — ao contrário, garante que o trigger esteja ativo.
 
 ---
 
 ## 🌐 Verificação no Navegador
 
-1. Acesse o sistema de produção e abra uma tarefa em `https://sistema.advdouglaspsantos.com.br/processos/<id>`.
+1. Acesse `https://sistema.advdouglaspsantos.com.br/processos/<id>` e abra a aba **Tarefas**.
 2. Pressione `Ctrl + F5` (ou `Cmd + Shift + R`) para limpar o cache do navegador.
-3. O toast vermelho desaparece e os lançamentos da descrição + o histórico da tarefa carregam normalmente.
+3. **Salvar a tarefa** (editar prazo/texto): o toast vermelho `Could not find the 'prazoLimite' column` não deve mais aparecer.
+4. **Incluir um novo lançamento de texto** na tarefa: deve gravar e aparecer na lista.
 
 ---
 
 ## 🧯 Códigos de Saída
 
-| Código | Significado                                               |
-| ------ | --------------------------------------------------------- |
-| 0      | Sucesso (todas as 9 verificações `[OK]`)                  |
-| 10     | Docker não disponível neste host                          |
-| 11     | Nenhum contêiner PostgreSQL detectado                     |
-| 12     | Não foi possível eleger o banco com as tabelas de negócio |
-| 20     | Falha no dump de segurança (nada foi aplicado)            |
-| 30     | Falha ao aplicar o SQL (transação revertida)              |
-| 40     | Falha na conferência final do schema                      |
+| Código | Significado                                                     |
+| ------ | --------------------------------------------------------------- |
+| 0      | Sucesso (todas as 11 verificações `[OK]`)                       |
+| 10     | Docker não disponível neste host                                |
+| 11     | Nenhum contêiner PostgreSQL detectado                           |
+| 12     | Não foi possível eleger o banco com as tabelas de negócio       |
+| 20     | Falha no dump de segurança (nada foi aplicado)                  |
+| 30     | Falha ao aplicar o SQL (transação revertida, nada foi aplicado) |
+| 40     | Falha na conferência final do schema                            |
