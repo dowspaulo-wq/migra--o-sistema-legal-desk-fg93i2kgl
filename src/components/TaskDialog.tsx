@@ -27,6 +27,24 @@ import { canEditPrazoLimite } from '@/lib/permissions'
 
 const TASK_DRAFT_KEY = 'task_draft'
 
+// Converte 'YYYY-MM-DD' (ou Date) para Date local meia-noite, evitando comparação de strings
+// e problemas de fuso (new Date('YYYY-MM-DD') é UTC e pode deslocar um dia).
+const parseDateOnly = (value: any): Date | null => {
+  if (!value) return null
+  if (value instanceof Date) {
+    return isNaN(value.getTime())
+      ? null
+      : new Date(value.getFullYear(), value.getMonth(), value.getDate())
+  }
+  const str = String(value).trim()
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (m) {
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  }
+  const d = new Date(str)
+  return isNaN(d.getTime()) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate())
+}
+
 const loadDraft = (): Partial<any> | null => {
   try {
     const raw = localStorage.getItem(TASK_DRAFT_KEY)
@@ -183,6 +201,16 @@ export function TaskDialog({
         !String(current.relatedProcessId).trim())
     ) {
       errs.relatedProcessId = 'Processo relacionado é obrigatório.'
+    }
+    // Trava: Data de Vencimento deve ser anterior ou igual ao Prazo limite.
+    // Prazo limite vazio => validação não se aplica.
+    const prazoLimite = String(current.prazoLimite || '').trim()
+    if (prazoLimite && current.dueDate) {
+      const due = parseDateOnly(current.dueDate)
+      const prazo = parseDateOnly(prazoLimite)
+      if (due && prazo && due.getTime() > prazo.getTime()) {
+        errs.prazoLimite = 'A Data de Vencimento não pode ser posterior ao Prazo limite.'
+      }
     }
     return errs
   }
@@ -354,7 +382,11 @@ export function TaskDialog({
                 value={formData.prazoLimite || ''}
                 onChange={(e) => handleFieldChange('prazoLimite', e.target.value)}
                 disabled={!canEditPrazo}
+                className={errors.prazoLimite ? 'border-red-500 focus-visible:ring-red-500' : ''}
               />
+              {errors.prazoLimite && (
+                <p className="text-xs text-red-500 font-medium">{errors.prazoLimite}</p>
+              )}
             </div>
             <div className="space-y-2">
               <Label className="flex items-center gap-1 font-medium">
