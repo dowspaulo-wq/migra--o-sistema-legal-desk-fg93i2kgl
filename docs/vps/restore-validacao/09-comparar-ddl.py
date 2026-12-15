@@ -98,9 +98,15 @@ def main():
     state=run(['inspect','--format','{{.State.Running}} {{.Config.Image}}',a.container]).strip()
     if state!=b'true supabase/postgres:15.8.1.085':
         raise ValueError("unexpected laboratory container")
+    network=run(['inspect','--format','{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}',a.container]).decode().split()
+    if network != ['dpsjur-restore-net-run-20261207_222600_75f67b'] or run(['network','inspect','--format','{{.Internal}}',network[0]]).strip()!=b'true':
+        raise ValueError('laboratory network not isolated')
     dump=run(['exec',a.container,'sh','-c','PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c default_transaction_read_only=on" pg_dump -w -U supabase_admin -d postgres --schema-only'])
     dest=inventory(dump.split(b'\n'))
     counts=compare(origin,dest)
+    probes=run(['exec',a.container,'sh','-c','PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c default_transaction_read_only=on" psql -X -q -w -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -At -c "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN (\x27supabase_functions_admin\x27,\x27supabase_realtime_admin\x27);"'])
+    if probes.strip() not in (b'0',b'1',b'2'):
+        raise ValueError('unexpected probe result')
     coverage=collections.Counter(k[0].decode('ascii') for k in origin if k[1]==b'TABLE')
     if any(coverage[schema]!=n for schema,n in [('public',20),('auth',20),('storage',10)]):
         raise ValueError('unexpected source table coverage')
@@ -110,6 +116,7 @@ def main():
             report.write(f'Origem: {schema}: {n} tabelas\n')
         for (kind,status),n in sorted(counts.items()):
             report.write(f'{kind}: {status}: {n}\n')
+        report.write('Roles investigadas presentes: '+probes.decode().strip()+'/2\n')
         report.write('Pendentes: roles globais, valores de sequências, objetos internos de extensões, análise dos 33 erros, Storage físico e testes funcionais.\n')
         name=report.name
     print(pathlib.Path(name).read_text())
