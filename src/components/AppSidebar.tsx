@@ -31,6 +31,7 @@ import {
 } from '@/components/ui/sidebar'
 import { cn } from '@/lib/utils'
 import useLegalStore from '@/stores/useLegalStore'
+import { hasUserPermission } from '@/lib/user-permissions'
 
 const navigation = [
   { name: 'Dashboard', href: '/', icon: LayoutDashboard },
@@ -54,22 +55,36 @@ export default function AppSidebar() {
   const { state: sidebarState } = useSidebar()
   const { state: legalState } = useLegalStore()
 
+  const mePermissions = legalState.currentUser?.permissions || null
+  const myRole = legalState.currentUser?.role || ''
+
   const navItems = navigation.filter((item) => {
-    if (item.name === 'Financeiro' && !legalState.currentUser.canViewFinance) return false
     if (
-      item.name === 'Dashboard Financeiro' &&
-      !legalState.currentUser.canViewFinance &&
-      legalState.currentUser.role !== 'Admin'
+      item.name === 'Financeiro' &&
+      !hasUserPermission(mePermissions, 'finance_access') &&
+      !legalState.currentUser.canViewFinance
     )
       return false
-    if (item.name === 'Acessos' && !['Admin', 'ADM', 'admin'].includes(legalState.currentUser.role))
+    if (
+      item.name === 'Dashboard Financeiro' &&
+      !hasUserPermission(mePermissions, 'finance_access') &&
+      !legalState.currentUser.canViewFinance &&
+      myRole !== 'Admin' &&
+      myRole !== 'Master'
+    )
       return false
-    if (item.name === 'Backups' && !['Admin', 'ADM', 'admin'].includes(legalState.currentUser.role))
+    if (
+      (item.name === 'Acessos' || item.name === 'Backups' || item.name === 'Logs') &&
+      !['Admin', 'ADM', 'admin', 'Master'].includes(myRole)
+    )
       return false
-    if (item.name === 'Logs' && !['Admin', 'ADM', 'admin'].includes(legalState.currentUser.role))
+    if (
+      item.name === 'Configurações' &&
+      !['Admin', 'Master'].includes(myRole) &&
+      !hasUserPermission(mePermissions, 'manage_integrations')
+    )
       return false
-    if (item.name === 'Configurações' && legalState.currentUser.role !== 'Admin') return false
-    if (item.name === 'Agenda' && legalState.currentUser.role !== 'Admin') return false
+    if (item.name === 'Agenda' && !['Admin', 'Master'].includes(myRole)) return false
     return true
   })
 

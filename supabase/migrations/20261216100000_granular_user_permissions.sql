@@ -1,14 +1,14 @@
--- Permissões granulares por usuário (aditivo: não altera policies existentes).
--- Cada chave é um toggle da tela Usuários & Permissões.
--- Usuários existentes recebem o conjunto padrão do seu perfil:
---   Admin/Master -> todas as permissões; demais (Colaborador) -> só as básicas.
--- O acesso ao Financeiro do Colaborador vem da coluna legada "canViewFinance" somente
--- se ela existir (checado em information_schema para não quebrar o apply).
+-- Permissões granulares por usuário (aditivo, idempotente).
+-- Coluna nova: public.profiles.permissions (jsonb), chaves em src/lib/user-permissions.ts.
+-- Padrões do backfill:
+--   Dono (Douglas / role Master) -> todas as permissões;
+--   Admin (ex.: Cássia)          -> tudo, EXCETO excluir registros (só o dono exclui);
+--   Colaborador (User)           -> nada de especial; finance_access espelha canViewFinance legada.
 
 alter table public.profiles
   add column if not exists permissions jsonb not null default '{}'::jsonb;
 
--- Backfill Admin/Master: só para quem ainda não tem permissões gravadas (idempotente).
+-- 1) Dono: e-mail do Douglas ou role Master -> todas as permissões.
 update public.profiles
    set permissions = jsonb_build_object(
      'delete_records', true,
@@ -19,40 +19,32 @@ update public.profiles
      'complete_others_tasks', true
    )
  where permissions = '{}'::jsonb
-   and lower(role::text) in ('admin', 'master');
+   and (
+     lower(coalesce(email, '')) in ('advdouglaspsantos@gmail.com', 'dowspaulo@gmail.com')
+     or lower(role::text) = 'master'
+   );
 
--- Backfill demais perfis (Colaborador).
-do $$
-begin
-  if exists (
-    select 1
-      from information_schema.columns
-     where table_schema = 'public'
-       and table_name = 'profiles'
-       and column_name = 'canViewFinance'
-  ) then
-    execute $q$
-      update public.profiles
-         set permissions = jsonb_build_object(
-           'delete_records', false,
-           'manage_users', false,
-           'manage_integrations', false,
-           'finance_access', coalesce("canViewFinance", false),
-           'edit_others_records', false,
-           'complete_others_tasks', false
-         )
-       where permissions = '{}'::jsonb
-    $q$;
-  else
-    update public.profiles
-       set permissions = jsonb_build_object(
-         'delete_records', false,
-         'manage_users', false,
-         'manage_integrations', false,
-         'finance_access', false,
-         'edit_others_records', false,
-         'complete_others_tasks', false
-       )
-     where permissions = '{}'::jsonb;
-  end if;
-end $$;
+-- 2) Demais admins: tudo, menos excluir registros (exclusivo do dono).
+update public.profiles
+   set permissions = jsonb_build_object(
+     'delete_records', false,
+     'manage_users', true,
+     'manage_integrations', true,
+     'finance_access', true,
+     'edit_others_records', true,
+     'complete_others_tasks', true
+   )
+ where permissions = '{}'::jsonb
+   and lower(role::text) in ('admin', 'adm');
+
+-- 3) Colaboradores: conjunto básico; finance_access espelha a coluna legada canViewFinance.
+update public.profiles
+   set permissions = jsonb_build_object(
+     'delete_records', false,
+     'manage_users', false,
+     'manage_integrations', false,
+     'finance_access', coalesce("canViewFinance", false),
+     'edit_others_records', false,
+     'complete_others_tasks', false
+   )
+ where permissions = '{}'::jsonb;

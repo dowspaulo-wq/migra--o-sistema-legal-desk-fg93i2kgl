@@ -58,6 +58,7 @@ import { normalizeStr, formatPhone, getWhatsAppPhone, formatSafeDateTime } from 
 import { downloadCSV } from '@/lib/export'
 import { Download } from 'lucide-react'
 import { buildCasesWithFeesSet, CaseFeeBadge } from '@/components/CaseFeeBadge'
+import { hasUserPermission } from '@/lib/user-permissions'
 
 const initialFilters = {
   nome: '',
@@ -72,6 +73,9 @@ const initialFilters = {
 
 export default function Clients() {
   const { state, addClient, updateItem, deleteItem, isInitialLoading } = useLegalStore()
+  const canDeleteRecords =
+    hasUserPermission((state.currentUser as any)?.permissions, 'delete_records') ||
+    (state.currentUser as any)?.role === 'Master'
   const [filters, setFilters] = useState(initialFilters)
   const [appliedFilters, setAppliedFilters] = useState(initialFilters)
   const [quickSearch, setQuickSearch] = useState('')
@@ -676,7 +680,7 @@ export default function Clients() {
                                 >
                                   <Edit className="h-4 w-4" />
                                 </Button>
-                                {state.currentUser.role === 'Admin' && (
+                                {canDeleteRecords && (
                                   <AlertDialog>
                                     <AlertDialogTrigger asChild>
                                       <Button
@@ -858,7 +862,7 @@ export default function Clients() {
                             <Button size="sm" variant="outline" onClick={() => handleOpen(c)}>
                               <Edit className="h-4 w-4" />
                             </Button>
-                            {state.currentUser.role === 'Admin' && (
+                            {canDeleteRecords && (
                               <AlertDialog>
                                 <AlertDialogTrigger asChild>
                                   <Button

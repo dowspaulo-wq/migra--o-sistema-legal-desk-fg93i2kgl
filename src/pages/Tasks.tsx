@@ -56,6 +56,8 @@ import { MultiSelect } from '@/components/ui/multi-select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { isTaskDone, canonicalTaskStatus } from '@/lib/taskStatus'
 import { canEditPrazoLimite } from '@/lib/permissions'
+import { canCompleteTask } from '@/lib/user-permissions'
+import { hasUserPermission } from '@/lib/user-permissions'
 import { AlarmClock } from 'lucide-react'
 
 const getTaskTypeStyle = (type: string) => {
@@ -131,6 +133,11 @@ const initialFilters = {
 
 export default function Tasks() {
   const { state, updateItem, deleteItem, addTask } = useLegalStore()
+  // Permissão de excluir registros (só o dono tem por padrão). Lida do state
+  // inteiro para não congelar o currentUser do 1º render.
+  const canDeleteRecords =
+    (state.currentUser as any)?.role === 'Master' ||
+    hasUserPermission((state.currentUser as any)?.permissions, 'delete_records')
   const [searchParams, setSearchParams] = useSearchParams()
   const [filters, setFilters] = useState(initialFilters)
   const [appliedFilters, setAppliedFilters] = useState(initialFilters)
@@ -506,11 +513,11 @@ export default function Tasks() {
               : null
             const isDone = isTaskDone(t.status)
 
-            const currentUserRole = state.currentUser?.role?.toLowerCase() || ''
-            const responsibleUserRole = resp?.role?.toLowerCase() || ''
-            const isColaborador = currentUserRole === 'colaborador'
-            const isRespAdmin = responsibleUserRole === 'admin'
-            const canComplete = !(isColaborador && isRespAdmin)
+            const canComplete = canCompleteTask(
+              state.currentUser?.permissions,
+              state.currentUser?.id,
+              t.responsibleId,
+            )
 
             const tStyle = getTaskTypeStyle(t.type)
 
@@ -557,7 +564,7 @@ export default function Tasks() {
                           </button>
                         </TooltipTrigger>
                         <TooltipContent>
-                          <p>Colaboradores não podem concluir tarefas de Administradores.</p>
+                          <p>Você não pode concluir tarefas de outros colaboradores.</p>
                         </TooltipContent>
                       </Tooltip>
                     )}
@@ -679,7 +686,7 @@ export default function Tasks() {
                     >
                       <Edit className="h-4 w-4" />
                     </Button>
-                    {state.currentUser.role === 'Admin' && (
+                    {canDeleteRecords && (
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
                           <Button

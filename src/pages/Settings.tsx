@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -73,6 +73,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import * as z from 'zod'
 import { supabase } from '@/lib/supabase/client'
 import { canEditSettings, isAdminOrMaster } from '@/lib/permissions'
+import { UserPermissionsMatrix } from '@/components/UserPermissionsMatrix'
 
 const userSchema = z.object({
   name: z.string().min(2, 'Nome é obrigatório'),
@@ -1651,8 +1652,8 @@ export default function Settings() {
                         const isActive = u.is_active !== false
                         const isSelf = u.id === state.currentUser.id
                         return (
+                          <Fragment key={u.id}>
                           <TableRow
-                            key={u.id}
                             className={
                               !isActive
                                 ? 'opacity-50 bg-muted/30 transition-opacity'
@@ -1724,7 +1725,7 @@ export default function Settings() {
                             <TableCell>
                               <Switch checked={u.role === 'Admin'} disabled />
                             </TableCell>
-                            <TableCell>
+                           <TableCell>
                               <div className="flex items-center gap-2">
                                 <input
                                   type="color"
@@ -1734,12 +1735,20 @@ export default function Settings() {
                                   className="h-8 w-8 rounded cursor-pointer border-0 p-0"
                                 />
                               </div>
+                           </TableCell>
+                          </TableRow>
+                          <TableRow>
+                            <TableCell colSpan={7} className="bg-slate-50/60 p-0">
+                              <div className="px-3 py-2">
+                                <UserPermissionsMatrix user={u} />
+                              </div>
                             </TableCell>
                           </TableRow>
-                        )
-                      })}
-                    </TableBody>
-                  </Table>
+                        </>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
                 </CardContent>
               </Card>
             </TabsContent>

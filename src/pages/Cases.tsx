@@ -59,6 +59,7 @@ import {
   getCaseAlertLabel as getAlertLabel,
 } from '@/lib/case-status'
 import { buildCasesWithFeesSet, CaseFeeBadge } from '@/components/CaseFeeBadge'
+import { hasUserPermission } from '@/lib/user-permissions'
 const initialFilters = {
   numero: '',
   clienteId: 'Todos',
@@ -80,6 +81,9 @@ const initialFilters = {
 export default function Cases() {
   const store = useLegalStore()
   const { addCase, updateItem, deleteItem, isInitialLoading } = store
+  const canDeleteRecords =
+    hasUserPermission((store.state.currentUser as any)?.permissions, 'delete_records') ||
+    (store.state.currentUser as any)?.role === 'Master'
 
   const [filters, setFilters] = useState(() => {
     try {
@@ -747,7 +751,7 @@ export default function Cases() {
                           <Button variant="outline" size="sm" onClick={() => handleOpen(c)}>
                             <Edit className="h-4 w-4" />
                           </Button>
-                          {state.currentUser.role === 'Admin' && (
+                          {canDeleteRecords && (
                             <AlertDialog>
                               <AlertDialogTrigger asChild>
                                 <Button
@@ -952,7 +956,7 @@ export default function Cases() {
                             >
                               <Edit className="h-4 w-4 mr-2" /> Editar
                             </Button>
-                            {state.currentUser.role === 'Admin' && (
+                            {canDeleteRecords && (
                               <AlertDialog>
                                 <AlertDialogTrigger asChild>
                                   <Button
