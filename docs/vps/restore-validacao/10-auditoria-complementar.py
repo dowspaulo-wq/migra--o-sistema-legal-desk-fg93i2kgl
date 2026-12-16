@@ -21,7 +21,7 @@ CONTAINER = "dpsjur-restore-final-run-" + CASO
 NETWORK = "dpsjur-restore-net-run-" + CASO
 BACKUP = "sbjur_backup_2026-12-07_030001-run-20261207_090501_88d70d.sql.gz"
 COVERAGE = {"_realtime": 3, "auth": 20, "public": 20, "realtime": 8, "storage": 10, "supabase_functions": 2}
-HEADER = re.compile(r'^-- Name: (.*); Type: ([A-Z ]+); Schema: (.*); Owner: (.*)$')
+HEADER = re.compile(r'^-- (?:Data for )?Name: (.*); Type: ([A-Z ]+); Schema: (.*); Owner: (.*)$')
 IDENT = r'(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")'
 QUAL = IDENT + r'\.' + IDENT
 COPY = re.compile(r'^COPY (' + QUAL + r') \((' + IDENT + r'(?:, ' + IDENT + r')*)\) FROM stdin;$')
@@ -96,6 +96,8 @@ def parse(lines, schema_only=False):
             header, body = m.groups(), []
             pending = header[1] in ("TABLE DATA", "SEQUENCE SET")
             continue
+        if line.startswith(b'COPY ') and (header is None or header[1] != 'TABLE DATA'):
+            raise ValueError("COPY without TABLE DATA header")
         if not header:
             continue
         name, kind, schema, owner = header
@@ -276,6 +278,11 @@ def audit(root, backup, report):
         tables, sequences, acls, copies, seqsets = parse(f)
     if collections.Counter(s for s, _ in tables) != COVERAGE:
         raise ValueError("unexpected source table coverage")
+    # The 50 previously compared application/auth/storage tables must all have
+    # source COPY blocks. A parser missing data headers must not appear successful.
+    for schema in ("public", "auth", "storage"):
+        if sum(1 for s, _ in copies if s == schema) != COVERAGE.get(schema, 0):
+            raise ValueError("missing expected COPY coverage")
     lab = Lab()
     if lab.sql("SELECT current_setting('transaction_read_only')").strip() != b'on':
         raise ValueError("read-only mode not confirmed")
@@ -365,7 +372,7 @@ class Tests(unittest.TestCase):
 CREATE TABLE public.t (a text);
 -- Name: s; Type: SEQUENCE; Schema: public; Owner: postgres
 CREATE SEQUENCE public.s;
--- Name: t; Type: TABLE DATA; Schema: public; Owner: postgres
+-- Data for Name: t; Type: TABLE DATA; Schema: public; Owner: postgres
 COPY public.t (a) FROM stdin;
 -- Name: fake; Type: TABLE; Schema: public; Owner: postgres
 \\N
@@ -396,6 +403,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE owner2 GRANT SELECT ON TABLES TO anon;
 
     def test_missing_or_invalid(self):
         for sample in (self.sample.replace(b'\\.\n',b''), self.sample.replace(b'COPY public.t',b'COPY public.z'),
+                       self.sample.replace(b'-- Data for Name: t; Type: TABLE DATA;',b'-- invalid header;'),
                        self.sample.replace(b'SELECT pg_catalog.setval',b'SELECT unknown'),
                        self.sample.replace(b"SET client_encoding = 'UTF8';", b''),
                        self.sample + self.sample):
@@ -432,7 +440,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE owner2 GRANT SELECT ON TABLES TO anon;
                 return b'on\n'
             def schema(self, output):
                 # No row data or sequence values in the destination schema dump.
-                output.write(fixture.sample.split(b'-- Name: t; Type: TABLE DATA;')[0] +
+                output.write(fixture.sample.split(b'-- Data for Name: t; Type: TABLE DATA;')[0] +
                     b'-- Name: DEFAULT PRIVILEGES FOR TABLES;' +
                     fixture.sample.split(b'-- Name: DEFAULT PRIVILEGES FOR TABLES;',1)[1])
             def scalar_json(self, sql):
