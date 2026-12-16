@@ -82,7 +82,10 @@ export default function Clients() {
     null,
   )
 
-  const sortedUsers = [...state.users].sort((a, b) => a.name.localeCompare(b.name))
+  // Somente ativos; mantém o usuário já selecionado no filtro mesmo se inativo
+  const sortedUsers = [...state.users]
+    .filter((u) => u.is_active !== false || u.id === filters.responsavelId)
+    .sort((a, b) => a.name.localeCompare(b.name))
 
   const casesWithFees = useMemo(() => {
     return buildCasesWithFeesSet(

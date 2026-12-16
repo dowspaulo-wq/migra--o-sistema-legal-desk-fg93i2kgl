@@ -53,7 +53,10 @@ export function CaseDialog({
 }: any) {
   const { state } = useLegalStore()
   const isAdmin = ['admin', 'adm'].includes((state.currentUser?.role || '').toLowerCase())
-  const sortedUsers = [...users].sort((a: any, b: any) => a.name.localeCompare(b.name))
+  // Somente usuários ativos; preserva o responsável já salvo mesmo se inativo (registros antigos)
+  const sortedUsers = [...users]
+    .filter((u: any) => u.is_active !== false || u.id === data?.responsibleId)
+    .sort((a: any, b: any) => a.name.localeCompare(b.name))
   const sortedClients = [...clients].sort((a: any, b: any) => a.name.localeCompare(b.name))
 
   const caseTypesSettings = settings.caseTypes || []

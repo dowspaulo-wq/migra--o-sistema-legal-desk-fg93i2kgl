@@ -65,7 +65,10 @@ function getEmptyForm(users: any[]) {
 export function ClientDialog({ open, onOpenChange, client, onSave, users, settings }: any) {
   const { state } = useLegalStore()
   const isAdmin = ['admin', 'adm'].includes((state.currentUser?.role || '').toLowerCase())
-  const sortedUsers = [...users].sort((a: any, b: any) => a.name.localeCompare(b.name))
+  // Somente usuários ativos; preserva o responsável já salvo mesmo se inativo (registros antigos)
+  const sortedUsers = [...users]
+    .filter((u: any) => u.is_active !== false || u.id === client?.responsibleId)
+    .sort((a: any, b: any) => a.name.localeCompare(b.name))
   const sortedCaptacao = [...(settings?.captacaoOptions || [])].sort((a: string, b: string) =>
     a.localeCompare(b),
   )

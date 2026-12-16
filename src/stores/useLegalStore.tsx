@@ -726,7 +726,12 @@ export function LegalStoreProvider({ children }: { children: ReactNode }) {
               priority: rule.taskPriority || 'Média',
               type: taskType,
               dueDate,
-              responsibleId: rule.responsibleId || fallbackResp,
+              // 'creator': o colaborador logado que disparou a automação; sem usuário logado,
+              // cai no responsável do registro. Regras sem responsibleMode seguem como antes.
+              responsibleId:
+                rule.responsibleMode === 'creator'
+                  ? state.currentUser?.id || user?.id || context.responsibleId || null
+                  : rule.responsibleId || fallbackResp,
               created_by: creatorId,
             }
 

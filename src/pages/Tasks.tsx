@@ -162,7 +162,10 @@ export default function Tasks() {
     }
   }, [searchParams, setSearchParams])
 
-  const sortedUsers = [...state.users].sort((a, b) => a.name.localeCompare(b.name))
+  // Somente ativos; mantém o usuário já selecionado no filtro mesmo se inativo
+  const sortedUsers = [...state.users]
+    .filter((u) => u.is_active !== false || u.id === filters.responsavelId)
+    .sort((a, b) => a.name.localeCompare(b.name))
   const sortedClients = [...state.clients].sort((a, b) => a.name.localeCompare(b.name))
   const sortedTypes = [...(state.settings.taskTypes || [])].sort((a, b) => a.localeCompare(b))
   const sortedStatuses = (() => {

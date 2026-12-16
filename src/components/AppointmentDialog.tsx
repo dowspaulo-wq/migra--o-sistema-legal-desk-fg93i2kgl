@@ -95,7 +95,7 @@ export function AppointmentDialog({
       // Usuário ativo
       if (u.is_active !== false) return true
       // Preserva usuário atual atribuído mesmo se inativo para evitar perda de dados
-      if (fd.responsibleId && u.id === fd.responsibleId) return true
+      if (data?.responsibleId && u.id === data.responsibleId) return true
       return false
     })
     .sort((a: any, b: any) => (a.name || '').localeCompare(b.name || ''))

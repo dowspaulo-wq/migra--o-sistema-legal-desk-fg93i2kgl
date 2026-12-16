@@ -57,7 +57,7 @@ interface RuleFormData {
   taskTypeTrigger: string
   dueDays: number
   dueType: AutomationDueType
-  responsibleId: string // 'default' ou user.id
+  responsibleId: string // 'default' (responsável do registro), 'creator' (colaborador que cadastrou) ou user.id
   taskPriority: 'Baixa' | 'Média' | 'Alta' | 'Urgente'
   taskType: string
   active: boolean
@@ -268,7 +268,8 @@ export function AutomationSettingsTab() {
       taskTypeTrigger: rule.taskTypeTrigger || '',
       dueDays: Number(rule.dueDays) || 1,
       dueType: rule.dueType || 'calendar_days',
-      responsibleId: rule.responsibleId || 'default',
+      responsibleId:
+        rule.responsibleMode === 'creator' ? 'creator' : rule.responsibleId || 'default',
       taskPriority: rule.taskPriority || 'Média',
       taskType: rule.taskType || 'Petições',
       active: rule.active !== false,
@@ -315,7 +316,16 @@ export function AutomationSettingsTab() {
             : undefined,
         dueDays: Math.max(0, Number(formData.dueDays) || 0),
         dueType: formData.dueType,
-        responsibleId: formData.responsibleId === 'default' ? null : formData.responsibleId,
+        responsibleId:
+          formData.responsibleId === 'default' || formData.responsibleId === 'creator'
+            ? null
+            : formData.responsibleId,
+        responsibleMode:
+          formData.responsibleId === 'creator'
+            ? 'creator'
+            : formData.responsibleId === 'default'
+              ? 'record'
+              : 'specific',
         taskPriority: formData.taskPriority,
         taskType: formData.taskType.trim() || 'Automação',
         active: formData.active,
@@ -560,6 +570,12 @@ export function AutomationSettingsTab() {
               <div className="divide-y rounded-lg border bg-card">
                 {rules.map((rule) => {
                   const responsibleUser = users.find((u) => u.id === rule.responsibleId)
+                  const responsibleLabel =
+                    rule.responsibleMode === 'creator'
+                      ? 'Colaborador que cadastrou'
+                      : responsibleUser
+                        ? responsibleUser.name
+                        : 'Responsável do registro'
                   return (
                     <div
                       key={rule.id}
@@ -624,7 +640,7 @@ export function AutomationSettingsTab() {
                           </span>
                           <span className="flex items-center gap-1">
                             <UserCheck className="h-3 w-3" />
-                            {responsibleUser ? responsibleUser.name : 'Responsável do registro'}
+                            {responsibleLabel}
                           </span>
                           <span className="text-[11px] text-slate-500">
                             Prioridade: {rule.taskPriority || 'Média'}
@@ -937,11 +953,13 @@ export function AutomationSettingsTab() {
                           Responsável do registro (Cliente / Processo)
                         </span>
                       </SelectItem>
-                      {users.map((u) => (
-                        <SelectItem key={u.id} value={u.id}>
-                          {u.name}
-                        </SelectItem>
-                      ))}
+                      <SelectItem value="creator">Colaborador que cadastrou</SelectItem>
+                      {formData.responsibleId !== 'creator' &&
+                        users.map((u) => (
+                          <SelectItem key={u.id} value={u.id}>
+                            {u.name}
+                          </SelectItem>
+                        ))}
                     </SelectContent>
                   </Select>
                 </div>
