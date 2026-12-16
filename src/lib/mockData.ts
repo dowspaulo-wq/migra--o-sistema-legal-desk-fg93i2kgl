@@ -212,6 +212,7 @@ export interface AutomationRule {
   dueDays: number // Prazo em dias (ex: 3, 5, 15)
   dueType?: AutomationDueType // 'calendar_days' (padrão) ou 'business_days'
   responsibleId?: string | null // Colaborador responsável (null = padrão / resp. do alvo)
+  responsibleMode?: 'specific' | 'record' | 'creator' // 'creator' = Colaborador que cadastrou o registro
   taskPriority?: 'Baixa' | 'Média' | 'Alta' | 'Urgente' // Padrão Média
   taskType?: string // Tipo da tarefa gerada (padrão 'Automação')
   active: boolean // Toggle ativo/inativo
