@@ -2,11 +2,12 @@ export interface User {
   id: string
   name: string
   email?: string
-  role: 'Admin' | 'User'
+  role: 'Admin' | 'User' | 'Master'
   canViewFinance: boolean
   color: string
   avatar_url?: string
   is_active?: boolean
+  permissions?: import('./user-permissions').UserPermissions | null
 }
 export interface Client {
   id: string

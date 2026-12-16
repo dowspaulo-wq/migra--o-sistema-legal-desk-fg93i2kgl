@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { supabase } from '@/lib/supabase/client'
 import { toast } from '@/hooks/use-toast'
 import useLegalStore from '@/stores/useLegalStore'
+import { isMaster } from '@/lib/permissions'
 import {
   USER_PERMISSION_KEYS,
   USER_PERMISSION_LABELS,
@@ -29,8 +30,10 @@ export function UserPermissionsMatrix({ user }: Props) {
   const [saving, setSaving] = useState(false)
 
   const me = state.currentUser
-  // Só o dono (Master) altera. Outros veem a matriz em modo leitura.
-  const canToggle = me?.role === 'Master' && me.id !== user.id
+  // Só o dono altera. O store achata o role do dono para 'Admin'
+  // (buildCurrentUser), então reconhecê-lo também pelo e-mail/id.
+  // Outros veem a matriz em modo leitura.
+  const canToggle = (me?.role === 'Master' || isDouglas(me as any)) && me?.id !== user.id
 
   const current: UserPermissions = user.permissions || {}
 

@@ -4,6 +4,7 @@ import { hasUserPermission, type UserPermissions } from '@/lib/user-permissions'
 export interface FinancePermissions {
   isAdmin: boolean
   isColaborador: boolean
+  isDono: boolean
   canManageAsaas: boolean
   canEditFinance: boolean
   canDeleteFinance: boolean
@@ -38,6 +39,7 @@ export function useFinancePermissions(): FinancePermissions {
   return {
     isAdmin,
     isColaborador,
+    isDono,
     // Excluir lançamentos: só quem tem a permissão explícita (dono por padrão).
     canDeleteFinance: isDono || hasUserPermission(perms, 'delete_records'),
     // Gestão de Asaas/integrações: dono, admin OU permissão explícita.

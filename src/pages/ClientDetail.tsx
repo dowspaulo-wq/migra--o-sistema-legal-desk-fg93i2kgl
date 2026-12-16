@@ -71,14 +71,21 @@ import { useClientFeesFormStore } from '@/stores/useClientFeesFormStore'
 import { buildCasesWithFeesSet, CaseFeeBadge, isFeeCategory } from '@/components/CaseFeeBadge'
 import { isSuccessFeeType } from '@/lib/fee-types'
 import { useFinancePermissions } from '@/hooks/use-finance-permissions'
+import { hasUserPermission } from '@/lib/user-permissions'
 import { CaseTree } from '@/components/CaseTree'
 
 export default function ClientDetail() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
   const { state, updateItem, deleteItem, addCase, addAppointment, addTransaction } = useLegalStore()
-  const { canManageAsaas, canEditFinance, canDeleteFinance, canManagePaymentPlans } =
+  const { canManageAsaas, canEditFinance, canDeleteFinance, canManagePaymentPlans, isDono } =
     useFinancePermissions()
+  // Excluir registros: só o dono, ou quem tiver a permissão explícita
+  // (profiles.permissions.delete_records). Lido do state inteiro do store.
+  const canDeleteRecords =
+    isDono ||
+    (state.currentUser as any)?.role === 'Master' ||
+    hasUserPermission((state.currentUser as any)?.permissions, 'delete_records')
   const {
     isCreateOpen: isFeeOpen,
     activeClientId: feeActiveClientId,
@@ -824,7 +831,7 @@ export default function ClientDetail() {
                 {syncingAsaas ? 'Sincronizando...' : 'Sincronizar com ASAAS'}
               </Button>
             )}
-            {state.currentUser.role === 'Admin' && (
+            {canDeleteRecords && (
               <AlertDialog>
                 <AlertDialogTrigger asChild>
                   <Button variant="destructive" size="sm">
@@ -1145,7 +1152,7 @@ export default function ClientDetail() {
                         >
                           <Edit className="h-4 w-4" />
                         </Button>
-                        {state.currentUser.role === 'Admin' && (
+                        {canDeleteRecords && (
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
                               <Button

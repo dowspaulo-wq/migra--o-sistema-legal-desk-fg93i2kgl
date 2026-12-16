@@ -103,6 +103,7 @@ const getAlertLabel = (alert: string) => {
 }
 
 import { useFinancePermissions } from '@/hooks/use-finance-permissions'
+import { hasUserPermission } from '@/lib/user-permissions'
 import { issueInvoiceWithAsaas } from '@/services/asaas'
 import {
   AlertDialog,
@@ -119,8 +120,14 @@ export default function CaseDetail() {
   const { id } = useParams<{ id: string }>()
   const { state, updateItem, deleteItem, addCase, addTask, addAppointment, addTransaction } =
     useLegalStore()
-  const { canManageAsaas, canEditFinance, canDeleteFinance, canManagePaymentPlans } =
+  const { canManageAsaas, canEditFinance, canDeleteFinance, canManagePaymentPlans, isDono } =
     useFinancePermissions()
+  // Excluir registros: só o dono, ou quem tiver a permissão explícita
+  // (profiles.permissions.delete_records). Lido do state inteiro do store.
+  const canDeleteRecords =
+    isDono ||
+    (state.currentUser as any)?.role === 'Master' ||
+    hasUserPermission((state.currentUser as any)?.permissions, 'delete_records')
   const [selectedTpl, setSelectedTpl] = useState<string>('')
   const [isCaseOpen, setIsCaseOpen] = useState(false)
 
@@ -321,9 +328,7 @@ export default function CaseDetail() {
           }
           updateItem('tasks', editingTask?.id || d.id, updatePayload)
         }}
-        onDelete={
-          state.currentUser?.role === 'Admin' ? (id: string) => deleteItem('tasks', id) : undefined
-        }
+        onDelete={canDeleteRecords ? (id: string) => deleteItem('tasks', id) : undefined}
         users={state.users}
         currentUser={state.currentUser}
         clients={state.clients}
