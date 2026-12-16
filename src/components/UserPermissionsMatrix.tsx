@@ -33,7 +33,7 @@ export function UserPermissionsMatrix({ user }: Props) {
   // Só o dono altera. O store achata o role do dono para 'Admin'
   // (buildCurrentUser), então reconhecê-lo também pelo e-mail/id.
   // Outros veem a matriz em modo leitura.
-  const canToggle = (me?.role === 'Master' || isDouglas(me as any)) && me?.id !== user.id
+  const canToggle = isMaster(me) && me?.id !== user.id
 
   const current: UserPermissions = user.permissions || {}
 

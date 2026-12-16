@@ -103,7 +103,7 @@ const getAlertLabel = (alert: string) => {
 }
 
 import { useFinancePermissions } from '@/hooks/use-finance-permissions'
-import { hasUserPermission } from '@/lib/user-permissions'
+import { hasUserPermission, canCompleteTask } from '@/lib/user-permissions'
 import { issueInvoiceWithAsaas } from '@/services/asaas'
 import {
   AlertDialog,
@@ -811,7 +811,11 @@ export default function CaseDetail() {
                     const responsibleUserRole = resp?.role?.toLowerCase() || ''
                     const isColaborador = currentUserRole === 'colaborador'
                     const isRespAdmin = responsibleUserRole === 'admin'
-                    const canComplete = !(isColaborador && isRespAdmin)
+                    const canComplete = canCompleteTask(
+                      (state.currentUser as any)?.permissions,
+                      state.currentUser?.id || '',
+                      t.responsibleId,
+                    )
 
                     const tStyle = getTaskTypeStyle(t.type)
 
@@ -898,9 +902,7 @@ export default function CaseDetail() {
                                     </div>
                                   </TooltipTrigger>
                                   <TooltipContent>
-                                    <p>
-                                      Colaboradores não podem concluir tarefas de Administradores.
-                                    </p>
+                                    <p>Você não pode concluir tarefas de outro colaborador.</p>
                                   </TooltipContent>
                                 </Tooltip>
                               ))}

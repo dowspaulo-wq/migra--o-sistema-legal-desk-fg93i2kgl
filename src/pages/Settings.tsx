@@ -1653,102 +1653,104 @@ export default function Settings() {
                         const isSelf = u.id === state.currentUser.id
                         return (
                           <Fragment key={u.id}>
-                          <TableRow
-                            className={
-                              !isActive
-                                ? 'opacity-50 bg-muted/30 transition-opacity'
-                                : 'transition-opacity'
-                            }
-                          >
-                            <TableCell>
-                              <div className="flex items-center gap-2">
-                                <Switch
-                                  checked={isActive}
-                                  onCheckedChange={() => handleToggleUserActive(u)}
+                            <TableRow
+                              className={
+                                !isActive
+                                  ? 'opacity-50 bg-muted/30 transition-opacity'
+                                  : 'transition-opacity'
+                              }
+                            >
+                              <TableCell>
+                                <div className="flex items-center gap-2">
+                                  <Switch
+                                    checked={isActive}
+                                    onCheckedChange={() => handleToggleUserActive(u)}
+                                    disabled={isSelf}
+                                    title={
+                                      isSelf
+                                        ? 'Você não pode desativar seu próprio usuário'
+                                        : isActive
+                                          ? 'Desativar usuário'
+                                          : 'Ativar usuário'
+                                    }
+                                  />
+                                  <Badge
+                                    variant={isActive ? 'default' : 'secondary'}
+                                    className={
+                                      isActive
+                                        ? 'bg-emerald-600 hover:bg-emerald-600 text-white font-normal text-xs'
+                                        : 'bg-muted text-muted-foreground font-normal text-xs'
+                                    }
+                                  >
+                                    {isActive ? 'Ativo' : 'Inativo'}
+                                  </Badge>
+                                </div>
+                              </TableCell>
+                              <TableCell className="font-medium">
+                                <div className="flex items-center gap-2">
+                                  <span>{u.name}</span>
+                                  {isSelf && (
+                                    <span className="text-xs text-muted-foreground font-normal">
+                                      (você)
+                                    </span>
+                                  )}
+                                </div>
+                              </TableCell>
+                              <TableCell>{u.email || '—'}</TableCell>
+                              <TableCell>
+                                <select
+                                  className="border rounded p-1 text-sm bg-white"
+                                  value={u.role}
+                                  onChange={(e) =>
+                                    handleUpdateUser(u.id, {
+                                      role: e.target.value as 'Admin' | 'User' | 'Master',
+                                    })
+                                  }
                                   disabled={isSelf}
-                                  title={
-                                    isSelf
-                                      ? 'Você não pode desativar seu próprio usuário'
-                                      : isActive
-                                        ? 'Desativar usuário'
-                                        : 'Ativar usuário'
-                                  }
-                                />
-                                <Badge
-                                  variant={isActive ? 'default' : 'secondary'}
-                                  className={
-                                    isActive
-                                      ? 'bg-emerald-600 hover:bg-emerald-600 text-white font-normal text-xs'
-                                      : 'bg-muted text-muted-foreground font-normal text-xs'
-                                  }
                                 >
-                                  {isActive ? 'Ativo' : 'Inativo'}
-                                </Badge>
-                              </div>
-                            </TableCell>
-                            <TableCell className="font-medium">
-                              <div className="flex items-center gap-2">
-                                <span>{u.name}</span>
-                                {isSelf && (
-                                  <span className="text-xs text-muted-foreground font-normal">
-                                    (você)
-                                  </span>
-                                )}
-                              </div>
-                            </TableCell>
-                            <TableCell>{u.email || '—'}</TableCell>
-                            <TableCell>
-                              <select
-                                className="border rounded p-1 text-sm bg-white"
-                                value={u.role}
-                                onChange={(e) =>
-                                  handleUpdateUser(u.id, {
-                                    role: e.target.value as 'Admin' | 'User' | 'Master',
-                                  })
-                                }
-                                disabled={isSelf}
-                              >
-                                {u.role === 'Master' && <option value="Master">Master</option>}
-                                <option value="Admin">Admin</option>
-                                <option value="User">Colaborador</option>
-                              </select>
-                            </TableCell>
-                            <TableCell>
-                              <Switch
-                                checked={u.canViewFinance}
-                                onCheckedChange={(v) =>
-                                  handleUpdateUser(u.id, { canViewFinance: v })
-                                }
-                                disabled={isSelf}
-                              />
-                            </TableCell>
-                            <TableCell>
-                              <Switch checked={u.role === 'Admin'} disabled />
-                            </TableCell>
-                           <TableCell>
-                              <div className="flex items-center gap-2">
-                                <input
-                                  type="color"
-                                  value={u.color || '#3b82f6'}
-                                  onChange={(e) => updateUser(u.id, { color: e.target.value })}
-                                  onBlur={(e) => handleUpdateUser(u.id, { color: e.target.value })}
-                                  className="h-8 w-8 rounded cursor-pointer border-0 p-0"
+                                  {u.role === 'Master' && <option value="Master">Master</option>}
+                                  <option value="Admin">Admin</option>
+                                  <option value="User">Colaborador</option>
+                                </select>
+                              </TableCell>
+                              <TableCell>
+                                <Switch
+                                  checked={u.canViewFinance}
+                                  onCheckedChange={(v) =>
+                                    handleUpdateUser(u.id, { canViewFinance: v })
+                                  }
+                                  disabled={isSelf}
                                 />
-                              </div>
-                           </TableCell>
-                          </TableRow>
-                          <TableRow>
-                            <TableCell colSpan={7} className="bg-slate-50/60 p-0">
-                              <div className="px-3 py-2">
-                                <UserPermissionsMatrix user={u} />
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        </>
-                      )
-                    })}
-                  </TableBody>
-                </Table>
+                              </TableCell>
+                              <TableCell>
+                                <Switch checked={u.role === 'Admin'} disabled />
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="color"
+                                    value={u.color || '#3b82f6'}
+                                    onChange={(e) => updateUser(u.id, { color: e.target.value })}
+                                    onBlur={(e) =>
+                                      handleUpdateUser(u.id, { color: e.target.value })
+                                    }
+                                    className="h-8 w-8 rounded cursor-pointer border-0 p-0"
+                                  />
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                            <TableRow>
+                              <TableCell colSpan={7} className="bg-slate-50/60 p-0">
+                                <div className="px-3 py-2">
+                                  <UserPermissionsMatrix user={u} />
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          </Fragment>
+                        )
+                      })}
+                    </TableBody>
+                  </Table>
                 </CardContent>
               </Card>
             </TabsContent>

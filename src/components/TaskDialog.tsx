@@ -24,6 +24,7 @@ import { TaskDescriptionEntriesList } from '@/components/TaskDescriptionEntriesL
 import { TaskAuditHistory } from '@/components/TaskAuditHistory'
 import { useTaskAudit } from '@/hooks/use-task-audit'
 import { canEditPrazoLimite } from '@/lib/permissions'
+import { canCompleteTask } from '@/lib/user-permissions'
 
 const TASK_DRAFT_KEY = 'task_draft'
 
@@ -307,15 +308,17 @@ export function TaskDialog({
             <div className="flex justify-between items-center bg-slate-50 p-3 rounded-md border">
               <span className="text-sm font-medium text-slate-700">Status da Tarefa</span>
               {(() => {
-                const respUser = users?.find((u: any) => u.id === formData.responsibleId)
-                const isColaborador = !isAdmin
-                const isRespAdmin = ['admin', 'adm'].includes((respUser?.role || '').toLowerCase())
-                const canComplete = !(isColaborador && isRespAdmin)
+                const currentUserId = state.currentUser?.id || ''
+                const canComplete = canCompleteTask(
+                  (state.currentUser as any)?.permissions,
+                  currentUserId,
+                  formData.responsibleId,
+                )
 
                 if (!canComplete && !isCompleted) {
                   return (
                     <div className="text-sm text-red-600 font-medium">
-                      Colaboradores não podem concluir tarefas de Administradores.
+                      Você não pode concluir tarefas de outro colaborador.
                     </div>
                   )
                 }

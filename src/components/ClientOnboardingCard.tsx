@@ -18,6 +18,7 @@ import { Task } from '@/lib/mockData'
 import { isTaskDone, canonicalTaskStatus } from '@/lib/taskStatus'
 import useLegalStore from '@/stores/useLegalStore'
 import { toast } from '@/hooks/use-toast'
+import { canCompleteTask } from '@/lib/user-permissions'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 
 interface ClientOnboardingCardProps {
@@ -93,6 +94,17 @@ export function ClientOnboardingCard({
   const progressPercent = totalSteps > 0 ? Math.round((completedSteps / totalSteps) * 100) : 0
 
   const handleToggleTask = async (task: Task) => {
+    // Regra rígida: tarefa de outro colaborador exige a permissão completa_tarefas_outros.
+    if (
+      !canCompleteTask((state.currentUser as any)?.permissions, currentUserId, task.responsibleId)
+    ) {
+      toast({
+        title: 'Permissão necessária',
+        description: 'Você não pode concluir tarefas de outro colaborador.',
+        variant: 'destructive',
+      })
+      return
+    }
     const isCompleted = isTaskDone(task.status)
     const nextStatus = canonicalTaskStatus(isCompleted ? 'Pendente' : 'Concluída')
 
