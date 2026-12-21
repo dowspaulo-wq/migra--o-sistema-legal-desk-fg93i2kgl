@@ -66,6 +66,8 @@ import {
   stripHtml,
 } from '@/lib/utils'
 import { isTaskDone, canonicalTaskStatus } from '@/lib/taskStatus'
+import { useTasksDescriptionEntries } from '@/hooks/use-tasks-description-entries'
+import { TaskDescriptionEntriesPreview } from '@/components/TaskDescriptionEntriesPreview'
 
 import { GenerateDocumentDialog } from '@/components/GenerateDocumentDialog'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -145,6 +147,8 @@ export default function CaseDetail() {
   const [generateDocxOpen, setGenerateDocxOpen] = useState(false)
   const [issuingInvoiceId, setIssuingInvoiceId] = useState<string | null>(null)
   const [invoiceToReissue, setInvoiceToReissue] = useState<any | null>(null)
+  // Invalida/recarrega os lançamentos exibidos nos cards ao fechar o diálogo
+  const [taskEntriesVersion, setTaskEntriesVersion] = useState(0)
   const c = state.cases.find((x) => x.id === id)
   const client = state.clients.find((cl) => cl.id === c?.clientId)
   const tasks = state.tasks
@@ -165,6 +169,11 @@ export default function CaseDetail() {
   const subcases = state.cases.filter(
     (sc) => sc.parentId === id && (state.currentUser?.role === 'Admin' || !sc.isRestricted),
   )
+
+  // Lançamentos da descrição exibidos nos cards: carga em LOTE (uma consulta
+  // para todas as tarefas da lista), recarregada ao fechar o diálogo da tarefa.
+  const taskIds = useMemo(() => tasks.map((t: any) => t.id), [state.tasks, id])
+  const { entriesByTask } = useTasksDescriptionEntries(taskIds, taskEntriesVersion)
 
   const processAppointments = state.appointments
     .filter((a) => a.processId === id)
@@ -315,7 +324,13 @@ export default function CaseDetail() {
       />
       <TaskDialog
         open={!!editingTask}
-        onOpenChange={(v: boolean) => !v && setEditingTask(null)}
+        onOpenChange={(v: boolean) => {
+          if (!v) {
+            setEditingTask(null)
+            // Ao fechar o diálogo, recarrega os lançamentos exibidos nos cards
+            setTaskEntriesVersion((v0) => v0 + 1)
+          }
+        }}
         data={editingTask}
         onSave={(d: any) => {
           const isFinishing = isTaskDone(d.status)
@@ -921,6 +936,7 @@ export default function CaseDetail() {
                             {stripHtml(t.description)}
                           </div>
                         )}
+                        <TaskDescriptionEntriesPreview entries={entriesByTask[t.id]} />
                       </div>
                     )
                   })}

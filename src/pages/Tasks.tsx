@@ -55,6 +55,8 @@ import { DatePicker } from '@/components/ui/date-picker'
 import { MultiSelect } from '@/components/ui/multi-select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { isTaskDone, canonicalTaskStatus } from '@/lib/taskStatus'
+import { useTasksDescriptionEntries } from '@/hooks/use-tasks-description-entries'
+import { TaskDescriptionEntriesPreview } from '@/components/TaskDescriptionEntriesPreview'
 import { canEditPrazoLimite } from '@/lib/permissions'
 import { canCompleteTask } from '@/lib/user-permissions'
 import { hasUserPermission } from '@/lib/user-permissions'
@@ -145,6 +147,8 @@ export default function Tasks() {
   const [searchOpen, setSearchOpen] = useState(false)
   const [open, setOpen] = useState(false)
   const [editingItem, setEditingItem] = useState<any>(null)
+  // Invalida/recarrega os lançamentos exibidos nos cards ao fechar o diálogo
+  const [taskEntriesVersion, setTaskEntriesVersion] = useState(0)
 
   useEffect(() => {
     if (searchParams.size > 0) {
@@ -224,6 +228,7 @@ export default function Tasks() {
       f.typeIn.length > 0 &&
       !f.typeIn.some((s: string) => t.type.toLowerCase() === s.toLowerCase())
     )
+>>>>>>>
       return false
     if (
       f.typeNot &&
