@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -228,7 +228,6 @@ export default function Tasks() {
       f.typeIn.length > 0 &&
       !f.typeIn.some((s: string) => t.type.toLowerCase() === s.toLowerCase())
     )
->>>>>>>
       return false
     if (
       f.typeNot &&
@@ -247,6 +246,14 @@ export default function Tasks() {
     if (f.dataVencimentoAte && (!t.dueDate || t.dueDate > f.dataVencimentoAte)) return false
     return true
   })
+
+  // Lançamentos da descrição exibidos nos cards: carga em LOTE (uma consulta
+  // para todas as tarefas da lista), recarregada ao fechar o diálogo da tarefa.
+  const taskIds = useMemo(
+    () => filtered.map((t) => t.id),
+    [state.tasks, appliedFilters, quickSearch],
+  )
+  const { entriesByTask } = useTasksDescriptionEntries(taskIds, taskEntriesVersion)
 
   const handleOpen = (item?: any) => {
     setEditingItem(item || null)
@@ -320,7 +327,13 @@ export default function Tasks() {
 
       <TaskDialog
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={(v: boolean) => {
+          setOpen(v)
+          if (!v) {
+            // Ao fechar o diálogo, recarrega os lançamentos exibidos nos cards
+            setTaskEntriesVersion((v0) => v0 + 1)
+          }
+        }}
         data={editingItem}
         onSave={handleSave}
         users={state.users}
@@ -680,6 +693,7 @@ export default function Tasks() {
                           )}
                         </div>
                       </div>
+                      <TaskDescriptionEntriesPreview entries={entriesByTask[t.id]} />
                     </div>
                   </div>
                   <div className="flex gap-2">
