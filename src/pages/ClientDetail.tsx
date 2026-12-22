@@ -343,8 +343,8 @@ export default function ClientDetail() {
   if (!client) return <div className="p-8 text-center">Cliente não encontrado.</div>
 
   const handleDelete = async () => {
-    await deleteItem('clients', client.id)
-    navigate('/clientes')
+    const deleted = await deleteItem('clients', client.id)
+    if (deleted) navigate('/clientes')
   }
 
   const handleApptSave = (fd: any) => {
@@ -411,8 +411,9 @@ export default function ClientDetail() {
       }
     }
 
-    await deleteItem('transactions', feeToDelete.id)
+    const deleted = await deleteItem('transactions', feeToDelete.id)
     setDeletingFee(false)
+    if (!deleted) return
     setFeeToDelete(null)
     setFeeDeleteError(null)
     toast({ title: 'Honorário excluído com sucesso.' })

@@ -63,7 +63,7 @@ interface LegalContextType {
   isReloading: boolean
   reloadAllData: () => Promise<void>
   updateItem: (table: string, id: string, changes: any) => void
-  deleteItem: (table: string, id: string) => void
+  deleteItem: (table: string, id: string) => Promise<boolean>
   addLog: (action: string, entity: string, details: string) => void
   addClient: (client: Omit<Client, 'id'>) => Promise<Client | null>
   generateOnboardingTasks: (clientId: string, responsibleId?: string | null) => Promise<Task[]>
@@ -547,15 +547,43 @@ export function LegalStoreProvider({ children }: { children: ReactNode }) {
     [state.currentUser.name],
   )
 
+  // Exclui no backend e só remove do estado local depois da confirmação.
+  // O DELETE com RLS que não libera a linha retorna 0 linhas SEM erro: por isso
+  // exigimos o retorno das linhas excluídas antes de fingir sucesso.
   const deleteItem = useCallback(
-    async (table: string, id: string) => {
+    async (table: string, id: string): Promise<boolean> => {
+      const failDelete = (description: string) => {
+        toast({ title: 'Não foi possível excluir', description, variant: 'destructive' })
+        return false
+      }
+
+      if (table === 'transactions') {
+        const { error: linkError } = await supabase
+          .from('transaction_cases')
+          .delete()
+          .eq('transaction_id', id)
+        if (linkError) return failDelete(linkError.message)
+      }
+
+      const { data, error } = await supabase
+        .from(table as any)
+        .delete()
+        .eq('id', id)
+        .select('id')
+      if (error) return failDelete(error.message)
+      if (!data || data.length === 0) {
+        return failDelete(
+          'Você não tem permissão para excluir este registro, ou ele já foi removido. Atualize a página e tente novamente.',
+        )
+      }
+
       setState((prev) => {
         const newState = {
           ...prev,
           [table]: (prev[table as keyof LegalState] as any[]).filter((item) => item.id !== id),
         }
 
-        // Cascading deletion locally for immediate UI update
+        // Cascata local espelhando as FKs ON DELETE CASCADE do banco
         if (table === 'clients') {
           newState.cases = prev.cases.filter((c) => c.clientId !== id)
           newState.tasks = prev.tasks.filter((t) => t.clientId !== id)
@@ -564,8 +592,8 @@ export function LegalStoreProvider({ children }: { children: ReactNode }) {
         }
         if (table === 'cases') {
           newState.tasks = prev.tasks.filter((t) => t.relatedProcessId !== id)
-          newState.appointments = prev.appointments.filter((a) => a.processId === id)
-          newState.transactions = prev.transactions.filter((t) => t.processId === id)
+          newState.appointments = prev.appointments.filter((a) => a.processId !== id)
+          newState.transactions = prev.transactions.filter((t) => t.processId !== id)
         }
         if (table === 'transactions') {
           newState.transactionCases = (prev.transactionCases || []).filter(
@@ -574,14 +602,8 @@ export function LegalStoreProvider({ children }: { children: ReactNode }) {
         }
         return newState
       })
-      if (table === 'transactions') {
-        await supabase.from('transaction_cases').delete().eq('transaction_id', id)
-      }
-      await supabase
-        .from(table as any)
-        .delete()
-        .eq('id', id)
       addLog('Excluir', table, `Registro ${id} removido`)
+      return true
     },
     [addLog],
   )
