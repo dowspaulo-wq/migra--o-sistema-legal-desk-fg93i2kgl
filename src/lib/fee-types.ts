@@ -26,18 +26,25 @@ export const CLIENT_EXPENSE_TYPES = [
   'Custas Finais',
   'Diligência',
   'Depósito Recursal',
-  'Repasse ao Cliente',
+  'Repasse ao cliente',
   'Outros',
 ]
 
 // Tipos padrão de despesas do escritório (Item 4: onde ~99% das despesas do escritório serão lançadas)
+// Decisão do Douglas: categoria canônica única de tributos é "Tributos"
+// (impostos/tributos são a mesma coisa — nada de grafias duplicadas)
+export const TRIBUTOS_CATEGORY = 'Tributos'
+
+// Categoria canônica única de repasse (grafia usada nas transações existentes)
+export const REPASSE_CATEGORY = 'Repasse ao cliente'
+
 export const DEFAULT_OFFICE_EXPENSE_TYPES = [
   'Aluguel',
   'Bolsa de Estágio',
   'Contabilidade',
   'Custas e Emolumentos',
   'Energia Elétrica',
-  'Impostos e Tributos',
+  TRIBUTOS_CATEGORY,
   'Internet e Telefonia',
   'Marketing e Publicidade',
   'Material de Escritório',
@@ -114,8 +121,8 @@ export const getClientExpenseOptions = (transactionCategories?: string[] | null)
     )
   })
 
-  const combined = Array.from(new Set([...CLIENT_EXPENSE_TYPES, ...customExpenses]))
-  return combined.sort((a, b) => a.localeCompare(b, 'pt-BR'))
+  const combined = dedupeCategories([...CLIENT_EXPENSE_TYPES, ...customExpenses])
+  return combined
 }
 
 // Retorna tipos de despesa do escritório (configuradas no editor de tipos de despesa)
@@ -124,7 +131,54 @@ export const getOfficeExpenseOptions = (customExpenseTypes?: string[] | null): s
     customExpenseTypes && customExpenseTypes.length > 0
       ? customExpenseTypes
       : DEFAULT_OFFICE_EXPENSE_TYPES
-  return Array.from(new Set(base)).sort((a, b) => a.localeCompare(b, 'pt-BR'))
+  return dedupeCategories(base)
+}
+
+// Remove acentos e normaliza para comparação case-insensitive de categorias
+export const normalizeCategoryKey = (cat: string | null | undefined): string => {
+  if (!cat) return ''
+  return cat
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+}
+
+// É despesa de "Repasse ao cliente"? (qualquer grafia/variação)
+export const isRepasseCategory = (cat: string | null | undefined): boolean =>
+  normalizeCategoryKey(cat).includes('repasse')
+
+// É despesa de tributos? ("Impostos", "Impostos e Tributos", "Tributos" — tudo a mesma coisa)
+export const isTributosCategory = (cat: string | null | undefined): boolean => {
+  const k = normalizeCategoryKey(cat)
+  return k.includes('imposto') || k.includes('tribut')
+}
+
+// Rótulo canônico da categoria: une grafias duplicadas (repasse, tributos)
+// mantendo as demais categorias como estão
+export const canonicalizeCategory = (cat: string | null | undefined): string => {
+  if (!cat) return ''
+  if (isRepasseCategory(cat)) return REPASSE_CATEGORY
+  if (isTributosCategory(cat)) return TRIBUTOS_CATEGORY
+  return cat
+}
+
+// Deduplica uma lista de categorias case-insensitivamente,
+// preferindo o rótulo canônico quando a categoria é repasse/tributos
+export const dedupeCategories = (cats: Array<string | null | undefined>): string[] => {
+  const byKey = new Map<string, string>()
+  for (const raw of cats) {
+    if (!raw || !raw.trim()) continue
+    const canonical = canonicalizeCategory(raw)
+    const key = normalizeCategoryKey(canonical)
+    const existing = byKey.get(key)
+    if (!existing) {
+      byKey.set(key, canonical)
+    } else if (canonical === REPASSE_CATEGORY || canonical === TRIBUTOS_CATEGORY) {
+      byKey.set(key, canonical)
+    }
+  }
+  return Array.from(byKey.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'))
 }
 
 // Normaliza primeira letra em maiúscula

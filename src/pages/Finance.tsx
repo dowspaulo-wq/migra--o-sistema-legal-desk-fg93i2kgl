@@ -43,6 +43,7 @@ import {
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis, ResponsiveContainer } from 'recharts'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
 import useLegalStore from '@/stores/useLegalStore'
+import { canonicalizeCategory, dedupeCategories, isRepasseCategory } from '@/lib/fee-types'
 import { Navigate } from 'react-router-dom'
 import { downloadCSV } from '@/lib/export'
 import { TransactionDialog } from '@/components/TransactionDialog'
@@ -285,8 +286,10 @@ export default function Finance() {
             ? t.status === 'Pago' || t.status === 'Realizado'
             : t.status === filterStatus
       const matchBank = filterBank === 'Todos' || t.bankAccount === filterBank
-      // Se estamos na aba de Honorários e o filtro de categoria for de despesa, não deve afetar os honorários
-      const matchCategory = filterCategory === 'Todas' || t.category === filterCategory
+      // Comparação de categoria case-insensitive: cobre grafias do VPS (ex.: "Repasse ao Cliente")
+      const matchCategory =
+        filterCategory === 'Todas' ||
+        canonicalizeCategory(t.category) === canonicalizeCategory(filterCategory)
       const matchSupplier = filterSupplier === 'Todos' || t.supplierId === filterSupplier
       const matchSupplierGroup = (() => {
         if (filterSupplierGroup === 'Todos') return true
@@ -407,7 +410,8 @@ export default function Finance() {
       if (t.type === 'income') {
         dataByDate[t.date].income += t.amount
       } else if (t.type === 'expense') {
-        // Todas as despesas (inclusive Repasse ao Cliente) afetam a saída real do caixa
+        // Repasse ao cliente NÃO é custo: fica de fora da "Saídas" do gráfico
+        if (isRepasseCategory(t.category)) return
         dataByDate[t.date].expense += t.amount
       }
     })
@@ -462,10 +466,8 @@ export default function Finance() {
         (t) => t.type === 'expense' && (Boolean(t.supplierId) || t.origem === 'OFFICE'),
       )
     }
-    const cats = new Set(source.map((t) => t.category).filter(Boolean))
-    return Array.from(cats).sort((a: any, b: any) =>
-      String(a).localeCompare(String(b), 'pt-BR', { sensitivity: 'base' }),
-    )
+    const cats = source.map((t) => canonicalizeCategory(t.category)).filter(Boolean)
+    return dedupeCategories(cats)
   }, [baseTransactions, activeTab])
 
   const supplierGroups = useMemo(() => {
@@ -689,14 +691,30 @@ export default function Finance() {
 
   if (!state.currentUser.canViewFinance) return <Navigate to="/" replace />
 
-  // DECISÃO 1 DO DOUGLAS: O repasse ao cliente DEVE afetar o saldo do caixa no Financeiro — é despesa real.
-  // A receita conta SOMENTE o honorário.
+  // DECISÃO DO DOUGLAS (revisada): "Repasse ao cliente" NÃO é custo do escritório —
+  // é dinheiro do cliente que passa pelo caixa. Os totais, o gráfico e os relatórios
+  // de despesa excluem o repasse; os lançamentos continuam listados e visíveis.
   const income = filtered.filter((t) => t.type === 'income').reduce((a, b) => a + b.amount, 0)
-  const expense = filtered.filter((t) => t.type === 'expense').reduce((a, b) => a + b.amount, 0)
   const clientRepassTotal = filtered
-    .filter((t) => t.type === 'expense' && (t.category?.toLowerCase() || '').includes('repasse'))
+    .filter((t) => t.type === 'expense' && isRepasseCategory(t.category))
+    .reduce((a, b) => a + b.amount, 0)
+  const expense = filtered
+    .filter((t) => t.type === 'expense' && !isRepasseCategory(t.category))
     .reduce((a, b) => a + b.amount, 0)
   const balance = income - expense
+  // Custos mensais reais = despesas MENOS repasse (objetivo: Douglas saber seus custos)
+  const monthlyCosts = useMemo(() => {
+    const byMonth: Record<string, number> = {}
+    filtered.forEach((t) => {
+      if (t.type !== 'expense' || isRepasseCategory(t.category)) return
+      const month = (t.date || '').slice(0, 7)
+      if (!month) return
+      byMonth[month] = (byMonth[month] || 0) + t.amount
+    })
+    return Object.entries(byMonth)
+      .map(([month, total]) => ({ month, total }))
+      .sort((a, b) => a.month.localeCompare(b.month))
+  }, [filtered])
 
   return (
     <div className="space-y-6">
@@ -1018,11 +1036,16 @@ export default function Finance() {
                 return {
                   Data: t.date,
                   Descrição: t.description,
-                  Categoria: t.category,
+                  Categoria: canonicalizeCategory(t.category),
                   'Processo / Cliente': processInfo || '-',
                   Banco: t.bankAccount || '-',
                   Status: t.status,
-                  Tipo: t.type === 'income' ? 'Entrada' : 'Saída',
+                  Tipo:
+                    t.type === 'income'
+                      ? 'Entrada'
+                      : isRepasseCategory(t.category)
+                        ? 'Saída (não é custo — repasse ao cliente)'
+                        : 'Saída',
                   Valor: t.amount,
                 }
               })
@@ -1084,7 +1107,9 @@ export default function Finance() {
         </Card>
         <Card className="bg-red-50 border-red-200">
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-red-800">Saídas</CardTitle>
+            <CardTitle className="text-sm font-medium text-red-800">
+              Saídas (sem Repasse ao cliente)
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-red-700 flex items-center">
@@ -1105,16 +1130,51 @@ export default function Finance() {
         </Card>
         <Card className="bg-blue-50 border-blue-200">
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-blue-800">Repasses a clientes</CardTitle>
+            <CardTitle className="text-sm font-medium text-blue-800">Repasse ao cliente</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-blue-700">
               R$ {clientRepassTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
             </div>
-            <p className="text-[11px] text-blue-600 mt-1">Despesa real inclusa nas saídas</p>
+            <p className="text-[11px] text-blue-600 mt-1">
+              Dinheiro do cliente que passa pelo caixa — NÃO entra no custo/despesa
+            </p>
           </CardContent>
         </Card>
       </div>
+
+      {monthlyCosts.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-medium flex items-center gap-2">
+              Custos Mensais (despesas reais, sem Repasse ao cliente)
+            </CardTitle>
+            <p className="text-xs text-muted-foreground mt-1">
+              Custo efetivo do escritório por mês — repasses a clientes ficam de fora.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <div className="flex flex-wrap gap-2">
+              {monthlyCosts.map((m) => {
+                const [year, month] = m.month.split('-')
+                return (
+                  <div
+                    key={m.month}
+                    className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 min-w-[120px]"
+                  >
+                    <div className="text-[11px] font-medium text-slate-500">
+                      {month}/{year}
+                    </div>
+                    <div className="text-sm font-bold text-slate-800">
+                      R$ {m.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="grid w-full max-w-6xl grid-cols-7">
@@ -1459,13 +1519,22 @@ export default function Finance() {
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span>{t.category}</span>
+                            <span>{canonicalizeCategory(t.category) || t.category}</span>
                             {t.category === 'Honorários Avulsos' && (
                               <Badge
                                 variant="secondary"
                                 className="text-[10px] bg-blue-50 text-blue-700 border-blue-200"
                               >
                                 Avulso
+                              </Badge>
+                            )}
+                            {t.type === 'expense' && isRepasseCategory(t.category) && (
+                              <Badge
+                                variant="secondary"
+                                className="text-[10px] bg-slate-100 text-slate-600 border-slate-300"
+                                title="Dinheiro do cliente que passa pelo escritório — não é custo"
+                              >
+                                Não é custo
                               </Badge>
                             )}
                           </div>
