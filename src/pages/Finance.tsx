@@ -689,6 +689,21 @@ export default function Finance() {
     toast({ title: 'Lançamento excluído com sucesso.' })
   }
 
+  // Custos mensais reais = despesas MENOS repasse (objetivo: Douglas saber seus custos)
+  // Hook no topo do componente — nunca após retorno condicional (regras dos hooks).
+  const monthlyCosts = useMemo(() => {
+    const byMonth: Record<string, number> = {}
+    filtered.forEach((t) => {
+      if (t.type !== 'expense' || isRepasseCategory(t.category)) return
+      const month = (t.date || '').slice(0, 7)
+      if (!month) return
+      byMonth[month] = (byMonth[month] || 0) + t.amount
+    })
+    return Object.entries(byMonth)
+      .map(([month, total]) => ({ month, total }))
+      .sort((a, b) => a.month.localeCompare(b.month))
+  }, [filtered])
+
   if (!state.currentUser.canViewFinance) return <Navigate to="/" replace />
 
   // DECISÃO DO DOUGLAS (revisada): "Repasse ao cliente" NÃO é custo do escritório —
@@ -702,19 +717,6 @@ export default function Finance() {
     .filter((t) => t.type === 'expense' && !isRepasseCategory(t.category))
     .reduce((a, b) => a + b.amount, 0)
   const balance = income - expense
-  // Custos mensais reais = despesas MENOS repasse (objetivo: Douglas saber seus custos)
-  const monthlyCosts = useMemo(() => {
-    const byMonth: Record<string, number> = {}
-    filtered.forEach((t) => {
-      if (t.type !== 'expense' || isRepasseCategory(t.category)) return
-      const month = (t.date || '').slice(0, 7)
-      if (!month) return
-      byMonth[month] = (byMonth[month] || 0) + t.amount
-    })
-    return Object.entries(byMonth)
-      .map(([month, total]) => ({ month, total }))
-      .sort((a, b) => a.month.localeCompare(b.month))
-  }, [filtered])
 
   return (
     <div className="space-y-6">

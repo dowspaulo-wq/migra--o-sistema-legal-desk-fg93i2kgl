@@ -15,6 +15,7 @@ import { SupplierDialog } from '@/components/SupplierDialog'
 import { Input } from '@/components/ui/input'
 import useLegalStore from '@/stores/useLegalStore'
 import { toast } from '@/hooks/use-toast'
+import { DEFAULT_OFFICE_EXPENSE_TYPES } from '@/lib/fee-types'
 
 export function FinancialEntitiesTab() {
   const { state, updateItem, addSupplier, renameType } = useLegalStore() as any
@@ -35,22 +36,9 @@ export function FinancialEntitiesTab() {
   const [editBankAccountValue, setEditBankAccountValue] = useState('')
 
   const categories: string[] = (state.settings?.transactionCategories as string[]) || []
+  // Fallback canônico: mesmo array de fee-types.ts (Tributos, nunca "Impostos e Tributos")
   const expenseTypes: string[] = (state.settings?.expenseTypes as string[]) || [
-    'Aluguel',
-    'Bolsa de Estágio',
-    'Contabilidade',
-    'Custas e Emolumentos',
-    'Energia Elétrica',
-    'Impostos e Tributos',
-    'Internet e Telefonia',
-    'Marketing e Publicidade',
-    'Material de Escritório',
-    'Pró-labore',
-    'Retirada de Lucros',
-    'Seguros',
-    'Software e Tecnologia',
-    'Tarifas Bancárias',
-    'Outros',
+    ...DEFAULT_OFFICE_EXPENSE_TYPES,
   ]
   const bankAccounts: string[] = (state.settings?.bankAccounts as string[]) || [
     'ASAAS',
