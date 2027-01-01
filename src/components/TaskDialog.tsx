@@ -99,12 +99,16 @@ export function TaskDialog({
   const isExistingTask = open && !formData.isNew && !!data?.id
   const audit = useTaskAudit(isExistingTask ? data?.id : null)
   const reloadAudit = audit.reload
+  // Versão do histórico: incrementada após cada salvamento para recarregar
+  // a auditoria (o registro novo é gravado por trigger no banco, e sem isso
+  // o histórico exibia só as entradas carregadas na abertura do diálogo).
+  const [auditVersion, setAuditVersion] = useState(0)
   useEffect(() => {
     if (open && !formData.isNew && data?.id) {
       reloadAudit()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, data?.id])
+  }, [open, data?.id, auditVersion])
 
   useEffect(() => {
     if (open && data) {
@@ -264,6 +268,11 @@ export function TaskDialog({
     if (isNew) clearDraft()
     onSave(payload)
     onOpenChange(false)
+    // Recarrega o histórico de auditoria após salvar: o registro novo é gravado
+    // por trigger no banco e sem isso a lista exibia só as entradas antigas.
+    if (!isNew && data?.id) {
+      setAuditVersion((v) => v + 1)
+    }
   }
 
   const handleCancel = () => {
@@ -668,6 +677,10 @@ export function TaskDialog({
                 entries={audit.entries}
                 isLoading={audit.isLoading}
                 error={audit.error}
+                users={users}
+                clients={clients}
+                cases={cases}
+                onReload={reloadAudit}
               />
             </div>
           )}

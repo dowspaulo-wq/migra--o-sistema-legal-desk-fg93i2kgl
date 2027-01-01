@@ -39,6 +39,11 @@ const FIELD_LABELS: Record<string, string> = {
 
 const STATIC_ACTIONS = new Set(['create', 'delete', 'entry_create', 'entry_delete'])
 
+// Campos cujo valor é um id de usuário — resolvido para o NOME ao carregar.
+const USER_ID_FIELDS = new Set(['responsibleId', 'completed_by', 'created_by'])
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export function fieldLabel(field: string): string {
   return FIELD_LABELS[field] || field
 }
@@ -51,6 +56,10 @@ export function isStaticAction(action: TaskAuditEntry['action']): boolean {
  * Carrega o histórico de auditoria ("assinaturas") de uma tarefa.
  * Os registros são gerados automaticamente por trigger no banco
  * (tabela task_audit, imutável — sem INSERT/UPDATE/DELETE pela interface).
+ *
+ * Ids de usuário gravados em `changes` (ex.: responsibleId, completed_by) são
+ * resolvidos para o NOME do usuário (tabela profiles). Quando o usuário não
+ * existe mais, mantém o id original como fallback.
  */
 export function useTaskAudit(taskId: string | null | undefined) {
   const [entries, setEntries] = useState<TaskAuditEntry[]>([])
@@ -71,7 +80,36 @@ export function useTaskAudit(taskId: string | null | undefined) {
         .limit(200)
 
       if (err) throw err
-      setEntries((data || []) as unknown as TaskAuditEntry[])
+      let list = (data || []) as unknown as TaskAuditEntry[]
+
+      // Resolve ids de usuário em changes para nomes (uma consulta para todos os ids)
+      const ids = new Set<string>()
+      for (const e of list) {
+        for (const ch of e.changes || []) {
+          for (const v of [ch.fromText ?? ch.from, ch.toText ?? ch.to]) {
+            if (typeof v === 'string' && UUID_RE.test(v)) ids.add(v)
+          }
+        }
+      }
+      if (ids.size > 0) {
+        const { data: users, error: usersErr } = await supabase
+          .from('profiles')
+          .select('id, name')
+          .in('id', [...ids])
+        if (!usersErr && users) {
+          const nameById = new Map(users.map((u: any) => [u.id, u.name]))
+          list = list.map((e) => ({
+            ...e,
+            changes: (e.changes || []).map((ch) => ({
+              ...ch,
+              fromText: resolveText(ch.fromText ?? ch.from, nameById),
+              toText: resolveText(ch.toText ?? ch.to, nameById),
+            })),
+          }))
+        }
+      }
+
+      setEntries(list)
     } catch (err: any) {
       setError(err?.message || 'Erro ao carregar o histórico')
       setEntries([])
@@ -91,3 +129,12 @@ export function useTaskAudit(taskId: string | null | undefined) {
 
   return { entries, isLoading, error, reload: () => taskId && load(taskId) }
 }
+
+function resolveText(v: unknown, nameById: Map<string, string>): string | null | undefined {
+  if (typeof v !== 'string') return v as string | null | undefined
+  if (!UUID_RE.test(v)) return v
+  return nameById.get(v) ?? v
+}
+
+// Reexportado para uso interno dos componentes (campo cujo valor é id de usuário)
+export const TASK_AUDIT_USER_FIELDS = USER_ID_FIELDS
